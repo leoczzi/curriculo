@@ -4,6 +4,13 @@ import threading
 from pathlib import Path
 from rapidfuzz import process, fuzz
 
+
+class PularVaga(BaseException):
+    """Sinaliza que o usuário quer pular a VAGA inteira (não só a pergunta).
+    Herda de BaseException para não ser capturada pelos blocos
+    'except Exception' espalhados em candidatura.py."""
+    pass
+
 from .utils import normalizar_texto, WEB_MODE, write_web_msg, read_web_response
 from . import matcher
 
@@ -124,7 +131,7 @@ def _perguntar_usuario(
         })
         resp = read_web_response()
         if resp.get("action") == "skip":
-            return None
+            raise PularVaga()   # propaga até candidatar_com_page → fecha modal e registra "pulada"
         resposta = resp.get("value", "").strip()
         if resposta:
             _salvar_resposta(pergunta_norm, resposta)
