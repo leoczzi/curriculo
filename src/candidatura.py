@@ -408,22 +408,64 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict, dry_run: bool = Fa
                 retentativas_passo = 0
 
             elif btn_avancar:
-                btn_avancar.click()
-                time.sleep(1.5)  # aguarda renderização do próximo passo ou erros
+                # Snapshot do texto visível do modal ANTES de clicar
+                # (funciona mesmo com iframes cross-origin — compara o que o usuário vê)
+                try:
+                    modal_el = page.query_selector(SEL_MODAL)
+                    snap_antes = modal_el.evaluate("el => el.innerText") if modal_el else ""
+                except Exception:
+                    snap_antes = ""
 
-                erros = _erros_validacao(page)
-                if erros:
-                    retentativas_passo += 1
-                    logger.warning(f"  Erro de validação após Avançar (tentativa {retentativas_passo}/{max_retentativas}): {erros}")
-                    if retentativas_passo >= max_retentativas:
-                        # Tenta forçar limpeza dos campos com erro e re-preenchimento
-                        _forcar_limpeza_campos_com_erro(page)
-                        retentativas_passo = 0
-                        # Mais uma tentativa após limpeza; se ainda falhar, próximo ciclo decide
-                    # NÃO incrementa passos_completados — o passo não avançou
-                else:
+                btn_avancar.click()
+                time.sleep(2.0)  # aguarda animação do próximo passo
+
+                # Detecta se o modal realmente avançou comparando o conteúdo
+                try:
+                    modal_el2 = page.query_selector(SEL_MODAL)
+                    snap_depois = modal_el2.evaluate("el => el.innerText") if modal_el2 else ""
+                except Exception:
+                    snap_depois = snap_antes
+
+                avancou = (snap_antes != snap_depois)
+
+                if avancou:
                     passos_completados += 1
                     retentativas_passo = 0
+                    logger.info(f"  Avançou para o passo {passos_completados + 1}.")
+                else:
+                    retentativas_passo += 1
+                    logger.warning(f"  Modal não avançou (tentativa {retentativas_passo}/{max_retentativas}) — possíveis erros de validação.")
+
+                    if retentativas_passo == 1:
+                        # 1ª falha: tenta limpar e re-preencher os campos
+                        _forcar_limpeza_campos_com_erro(page)
+
+                    elif retentativas_passo >= max_retentativas:
+                        # Ainda travado — pede ao usuário corrigir manualmente
+                        logger.warning("  Travado após múltiplas tentativas — pedindo intervenção do usuário.")
+                        if WEB_MODE:
+                            write_web_msg({
+                                "type": "intervention",
+                                "question": (
+                                    "O formulário não avança — provavelmente há campos com erro de validação "
+                                    "(texto em vermelho no navegador).\n\n"
+                                    "Corrija os campos marcados em vermelho e clique em 'Confirmar' "
+                                    "para que o bot continue, ou 'Pular esta vaga' para ignorá-la."
+                                ),
+                                "options": [],
+                                "field_type": "validation_error",
+                            })
+                            resp = read_web_response()
+                            if resp.get("action") == "skip":
+                                raise respostas.PularVaga()
+                            # Usuário confirmou que corrigiu — reseta e tenta avançar
+                            retentativas_passo = 0
+                        else:
+                            # Modo terminal: pede entrada manual
+                            print("\n[!] Formulário travado com erros de validação.")
+                            print("    Corrija os campos em vermelho no navegador.")
+                            input("    Pressione ENTER quando corrigido, ou 's' + ENTER para pular: ")
+                            retentativas_passo = 0
 
             else:
                 logger.warning("Nenhum botão de navegação encontrado no modal")
