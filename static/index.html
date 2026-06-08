@@ -267,9 +267,9 @@ kbd{background:var(--g200);border-radius:3px;padding:1px 5px;font-family:monospa
     Fila de Aprovação<span class="fila-badge" id="fila-badge-nav">0</span>
   </button>
   <button class="tab-btn" data-tab="busca" onclick="switchTab(this,'busca')">Busca</button>
-  <button class="tab-btn" data-tab="config" onclick="switchTab(this,'config')">&#9881; Configurações</button>
   <button class="tab-btn" data-tab="perfil" onclick="switchTab(this,'perfil')">Perfil</button>
   <button class="tab-btn" data-tab="respostas" onclick="switchTab(this,'respostas')">Respostas</button>
+  <button class="tab-btn" data-tab="config" onclick="switchTab(this,'config')">&#9881; Configurações</button>
 </nav>
 
 <main>
@@ -511,6 +511,12 @@ kbd{background:var(--g200);border-radius:3px;padding:1px 5px;font-family:monospa
         <span>Digitar devagar (mais humano)</span>
       </div>
     </div>
+    <div class="form-group" style="margin-top:8px">
+      <label>Alerta sonoro após N vagas puladas consecutivas
+        <span class="tip"><span class="tip-icon">?</span><span class="tip-box">Quando o bot pular este número de vagas seguidas (sem candidatar nenhuma), toca um aviso sonoro na interface. Útil para saber que o bot está preso em vagas que não se encaixam. Use 0 para desativar.</span></span>
+      </label>
+      <input type="number" id="cfg-aviso-puladas" min="0" max="50" value="5" style="max-width:100px">
+    </div>
   </div>
   <div class="save-bar"><button class="btn btn-primary" onclick="saveConfig()">Salvar Configurações</button></div>
 </section>
@@ -691,6 +697,10 @@ function handleMsg(msg) {
     case 'intervention': playBeep(3); showIntervention(msg); break;
     case 'done':   setRunning(false); if(msg.results) showResults(msg.results); break;
     case 'fila_atualizada': renderFila(); break;
+    case 'alerta_puladas':
+      playBeep(2);
+      appendLog(`Aviso: ${msg.count} vagas puladas consecutivas sem candidatar.`, 'warning');
+      break;
   }
 }
 
@@ -1175,6 +1185,7 @@ async function loadBusca() {
   setVal('cfg-pausa-min', co.pausa_entre_vagas_min ?? 5);
   setVal('cfg-pausa-max', co.pausa_entre_vagas_max ?? 15);
   document.getElementById('cfg-digitar-devagar').checked = co.digitar_devagar !== false;
+  setVal('cfg-aviso-puladas', co.aviso_sonoro_apos_puladas ?? 5);
   // Sincroniza controles de execução
   setVal('exec-max', c.max_por_execucao ?? 10);
   setVal('exec-paralelo', c.max_paralelo ?? 1);
@@ -1213,7 +1224,9 @@ async function saveConfig() {
     comportamento: {
       atraso_min: +getVal('cfg-delay-min')||1.5, atraso_max: +getVal('cfg-delay-max')||4,
       pausa_entre_vagas_min: +getVal('cfg-pausa-min')||5, pausa_entre_vagas_max: +getVal('cfg-pausa-max')||15,
-      digitar_devagar: document.getElementById('cfg-digitar-devagar').checked, delay_por_caractere: 0.05
+      digitar_devagar: document.getElementById('cfg-digitar-devagar').checked,
+      aviso_sonoro_apos_puladas: +getVal('cfg-aviso-puladas') || 0,
+      delay_por_caractere: 0.05
     }
   };
   const r = await fetch('/api/config', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)});

@@ -36,6 +36,7 @@ comportamento:
   pausa_entre_vagas_max: 15
   digitar_devagar: true
   delay_por_caractere: 0.05
+  aviso_sonoro_apos_puladas: 5
 modo_trabalho:
   remoto: true
   hibrido: true
