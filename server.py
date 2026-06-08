@@ -344,8 +344,10 @@ async def restart_server():
 # ── Entry point ───────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
-    def _open():
-        time.sleep(1.8)
-        webbrowser.open("http://localhost:8000")
-    threading.Thread(target=_open, daemon=True).start()
+    # Abre o browser apenas na primeira inicialização (não nos reinicios via restart)
+    if os.environ.get("BOT_PRIMEIRO_START") == "1":
+        def _open():
+            time.sleep(1.8)
+            webbrowser.open("http://localhost:8000")
+        threading.Thread(target=_open, daemon=True).start()
     uvicorn.run("server:app", host="127.0.0.1", port=8000, log_level="warning")
