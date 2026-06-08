@@ -257,7 +257,6 @@ kbd{background:var(--g200);border-radius:3px;padding:1px 5px;font-family:monospa
   <button class="tab-btn" data-tab="fila" onclick="switchTab(this,'fila')" id="tab-btn-fila">
     Fila de Aprovação<span class="fila-badge" id="fila-badge-nav">0</span>
   </button>
-  <button class="tab-btn" data-tab="curriculo" onclick="switchTab(this,'curriculo')">Currículo</button>
   <button class="tab-btn" data-tab="busca" onclick="switchTab(this,'busca')">Busca</button>
   <button class="tab-btn" data-tab="perfil" onclick="switchTab(this,'perfil')">Perfil</button>
   <button class="tab-btn" data-tab="respostas" onclick="switchTab(this,'respostas')">Respostas</button>
@@ -348,25 +347,6 @@ kbd{background:var(--g200);border-radius:3px;padding:1px 5px;font-family:monospa
 </section>
 
 <!-- ═══ CURRÍCULO ═══ -->
-<section id="tab-curriculo" class="tab-content">
-  <div class="card">
-    <div class="card-title">Currículo (PDF)</div>
-    <div id="file-ok" class="file-ok" style="display:none">
-      <div class="fi">&#128196;</div>
-      <div class="fm"><strong>curriculo.pdf</strong><span id="file-size">–</span></div>
-    </div>
-    <div id="upload-area" class="upload-area"
-         onclick="document.getElementById('file-input').click()"
-         ondragover="event.preventDefault();this.classList.add('drag-over')"
-         ondragleave="this.classList.remove('drag-over')"
-         ondrop="handleDrop(event)">
-      <strong>Clique ou arraste seu PDF aqui</strong>
-      <p>Apenas arquivos .pdf</p>
-    </div>
-    <input type="file" id="file-input" accept=".pdf" style="display:none" onchange="uploadCurriculo(this.files[0])">
-  </div>
-</section>
-
 <!-- ═══ BUSCA ═══ -->
 <section id="tab-busca" class="tab-content">
   <div class="card">
@@ -470,6 +450,22 @@ kbd{background:var(--g200);border-radius:3px;padding:1px 5px;font-family:monospa
 
 <!-- ═══ PERFIL ═══ -->
 <section id="tab-perfil" class="tab-content">
+  <div class="card">
+    <div class="card-title">Currículo (PDF)</div>
+    <div id="file-ok" class="file-ok" style="display:none">
+      <div class="fi">&#128196;</div>
+      <div class="fm"><strong>curriculo.pdf</strong><span id="file-size">–</span></div>
+    </div>
+    <div id="upload-area" class="upload-area"
+         onclick="document.getElementById('file-input').click()"
+         ondragover="event.preventDefault();this.classList.add('drag-over')"
+         ondragleave="this.classList.remove('drag-over')"
+         ondrop="handleDrop(event)">
+      <strong>Clique ou arraste seu PDF aqui</strong>
+      <p>Apenas arquivos .pdf</p>
+    </div>
+    <input type="file" id="file-input" accept=".pdf" style="display:none" onchange="uploadCurriculo(this.files[0])">
+  </div>
   <div class="hint">Estes dados preenchem formulários automaticamente. Use suas informações reais.</div>
   <div class="card">
     <div class="card-title">Dados Pessoais</div>
