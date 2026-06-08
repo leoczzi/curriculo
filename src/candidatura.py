@@ -377,6 +377,8 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict, dry_run: bool = Fa
         # Percorre os passos do formulário
         passos_completados = 0
         max_passos = 25
+        retentativas_passo = 0   # tentativas sem avançar (erro de validação)
+        max_retentativas = 3     # após isso manda intervenção para o usuário
 
         while passos_completados < max_passos:
             aguardar(config)
@@ -389,7 +391,6 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict, dry_run: bool = Fa
             btn_avancar = _encontrar_btn_avancar(page)
 
             if btn_enviar:
-                # Chegou no passo final
                 if dry_run:
                     logger.info(f"[DRY-RUN] Preenchimento concluído — NÃO enviado.")
                     _fechar_modal(page)
@@ -402,11 +403,27 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict, dry_run: bool = Fa
 
             elif btn_revisar:
                 btn_revisar.click()
+                time.sleep(1)
                 passos_completados += 1
+                retentativas_passo = 0
 
             elif btn_avancar:
                 btn_avancar.click()
-                passos_completados += 1
+                time.sleep(1.5)  # aguarda renderização do próximo passo ou erros
+
+                erros = _erros_validacao(page)
+                if erros:
+                    retentativas_passo += 1
+                    logger.warning(f"  Erro de validação após Avançar (tentativa {retentativas_passo}/{max_retentativas}): {erros}")
+                    if retentativas_passo >= max_retentativas:
+                        # Tenta forçar limpeza dos campos com erro e re-preenchimento
+                        _forcar_limpeza_campos_com_erro(page)
+                        retentativas_passo = 0
+                        # Mais uma tentativa após limpeza; se ainda falhar, próximo ciclo decide
+                    # NÃO incrementa passos_completados — o passo não avançou
+                else:
+                    passos_completados += 1
+                    retentativas_passo = 0
 
             else:
                 logger.warning("Nenhum botão de navegação encontrado no modal")
@@ -460,6 +477,55 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict, dry_run: bool = Fa
             pass
         rastreamento.registrar(job_id, titulo, empresa, "erro")
         return "erro"
+
+
+def _forcar_limpeza_campos_com_erro(page: Page) -> None:
+    """
+    Quando há erros de validação persistentes (ex: 'Please enter a valid name'),
+    limpa os campos com erro e re-dispara os eventos de DOM para que o LinkedIn
+    reconheça os valores já preenchidos.
+    """
+    try:
+        modal = page.query_selector(SEL_MODAL)
+        if not modal:
+            return
+        for inp in modal.query_selector_all("input[type='text'], input[type='number']"):
+            try:
+                if not inp.is_visible():
+                    continue
+                val = inp.input_value()
+                if not val or not val.strip():
+                    continue
+                # Re-clica, seleciona tudo, re-digita e dispara eventos
+                inp.click()
+                inp.evaluate("el => el.select()")
+                time.sleep(0.2)
+                inp.type(val, delay=50)
+                inp.evaluate("el => { el.dispatchEvent(new Event('input',{bubbles:true})); el.dispatchEvent(new Event('change',{bubbles:true})); el.dispatchEvent(new Event('blur',{bubbles:true})); }")
+                time.sleep(0.3)
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
+def _erros_validacao(page: Page) -> list[str]:
+    """Retorna textos de erro de validação visíveis no modal (campos com valor inválido)."""
+    erros = []
+    try:
+        for el in page.query_selector_all(
+            ".artdeco-inline-feedback--error, "
+            "[data-test-form-element-error-message], "
+            ".fb-dash-form-element__error, "
+            "[aria-live='polite'] .artdeco-inline-feedback"
+        ):
+            if el.is_visible():
+                t = (el.inner_text() or "").strip()
+                if t:
+                    erros.append(t)
+    except Exception:
+        pass
+    return erros
 
 
 def _encontrar_btn_avancar(page: Page):
@@ -537,12 +603,23 @@ def _preencher_passo_atual(page: Page, config: dict) -> None:
             tipo = inp.get_attribute("type") or "text"
             resposta = respostas.resolver(label, tipo=tipo)
             if resposta:
+                # Para campos numéricos: rejeita respostas não-numéricas antes de tentar preencher
+                if tipo == "number":
+                    import re as _re
+                    if not _re.match(r'^[\d.,\s]+$', str(resposta).strip()):
+                        logger.warning(f"  Campo numérico '{label}' recebeu resposta não-numérica '{resposta}' — ignorando.")
+                        continue
                 if digitar_lento:
                     inp.click()
                     inp.fill("")
                     inp.type(resposta, delay=int(delay_char * 1000))
                 else:
                     inp.fill(resposta)
+                # Dispara eventos de DOM para que a validação JS do LinkedIn reconheça o valor
+                try:
+                    inp.evaluate("el => { el.dispatchEvent(new Event('input', {bubbles:true})); el.dispatchEvent(new Event('change', {bubbles:true})); el.dispatchEvent(new Event('blur', {bubbles:true})); }")
+                except Exception:
+                    pass
                 aguardar(config)
         except Exception as e:
             logger.debug(f"Erro ao preencher input texto: {e}")
