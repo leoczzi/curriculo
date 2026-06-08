@@ -24,7 +24,7 @@ from src.login import garantir_login
 from src import rastreamento
 from src import fila as fila_mod
 from src import busca as busca_mod
-from src.candidatura import candidatar_com_page
+from src.candidatura import candidatar_com_page, ContaBloqueada
 
 console = Console()
 STOP_FLAG = BASE_DIR / "data" / ".stop_flag"
@@ -363,6 +363,15 @@ def main() -> None:
 
             unregister_tab(tab_id)
 
+    except ContaBloqueada as e:
+        msg = (
+            f"CONTA RESTRITA pelo LinkedIn: {e}\n"
+            "Aguarde 24-48h sem usar o bot antes de tentar novamente."
+        )
+        logger.error(msg)
+        if WEB_MODE:
+            write_web_msg({"type": "log", "message": msg, "level": "error"})
+            write_web_msg({"type": "alerta_ban"})
     except KeyboardInterrupt:
         console.print("\n[yellow]Interrompido.[/yellow]")
     except Exception as e:

@@ -761,6 +761,23 @@ kbd{background:var(--g200);border-radius:3px;padding:1px 5px;font-family:monospa
   </div>
 </div>
 
+<!-- ═══ OVERLAY: BAN ═══ -->
+<div class="overlay hidden" id="ban-overlay">
+  <div class="ov-box" style="max-width:460px;border-top:4px solid var(--red)">
+    <h2 style="color:var(--red);margin-bottom:8px">Conta restrita pelo LinkedIn</h2>
+    <p class="ov-sub">O LinkedIn está rejeitando campos com dados corretos (ex: nome válido). Isso indica restrição por automação detectada.</p>
+    <div style="background:#fff0f0;border-radius:6px;padding:14px;margin:16px 0;font-size:13px;color:#7f1d1d;line-height:1.6">
+      <strong>O que fazer:</strong><br>
+      1. Aguarde <strong>24–48h</strong> sem usar o bot<br>
+      2. Acesse o LinkedIn manualmente e verifique notificações<br>
+      3. Reduza <code>max_por_dia</code> e <code>max_paralelo</code> nas Configurações
+    </div>
+    <div class="ov-btns">
+      <button class="btn btn-danger" onclick="document.getElementById('ban-overlay').classList.add('hidden')">Entendi</button>
+    </div>
+  </div>
+</div>
+
 <!-- ═══ OVERLAY: REINICIAR ═══ -->
 <div class="overlay hidden" id="restart-overlay">
   <div class="spin-box">
@@ -841,6 +858,10 @@ function handleMsg(msg) {
         loadDashboard();
       break;
     case 'fila_atualizada': renderFila(); break;
+    case 'alerta_ban':
+      playBeep(5);
+      document.getElementById('ban-overlay').classList.remove('hidden');
+      break;
   }
 }
 

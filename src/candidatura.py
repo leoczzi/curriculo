@@ -64,6 +64,23 @@ class ErroPreenchimento(Exception):
     pass
 
 
+class ContaBloqueada(Exception):
+    """LinkedIn sinalizou restrição de conta — erros de validação para dados corretos (nome, etc.)."""
+    pass
+
+
+# Frases que o LinkedIn exibe quando a conta está restrita e rejeita dados corretos
+_FRASES_BAN = (
+    "insira um nome valido",
+    "insira um sobrenome valido",
+    "please enter a valid first name",
+    "please enter a valid last name",
+    "please enter a valid name",
+    "enter a valid first name",
+    "enter a valid last name",
+)
+
+
 class VagaRedirecionada(ErroPreenchimento):
     """Modal não abriu — a vaga redireciona para site externo (Workday, Greenhouse, etc.)."""
     def __init__(self, url_externa: str):
@@ -436,6 +453,14 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict, dry_run: bool = Fa
                     retentativas_passo += 1
                     logger.warning(f"  Modal não avançou (tentativa {retentativas_passo}/{max_retentativas}) — possíveis erros de validação.")
 
+                    # Detecta restrição de conta: frases de erro para dados corretos (nome, etc.)
+                    snap_norm = normalizar_texto(snap_depois)
+                    if any(f in snap_norm for f in _FRASES_BAN):
+                        raise ContaBloqueada(
+                            "LinkedIn está rejeitando campos com dados corretos — "
+                            "provável restrição de conta. Aguarde 24-48h antes de reiniciar."
+                        )
+
                     if retentativas_passo == 1:
                         # 1ª falha: tenta limpar e re-preencher os campos
                         _forcar_limpeza_campos_com_erro(page)
@@ -475,6 +500,9 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict, dry_run: bool = Fa
         _fechar_modal(page)
         rastreamento.registrar(job_id, titulo, empresa, "erro")
         return "erro"
+
+    except ContaBloqueada:
+        raise   # propaga até main.py para parar tudo
 
     except respostas.PularVaga as pv:
         _fechar_modal(page)
