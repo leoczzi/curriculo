@@ -6,6 +6,7 @@
 <title>Bot de Currículo</title>
 <link rel="icon" type="image/png" href="/static/icon.png">
 <link rel="shortcut icon" href="/static/icon.ico">
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
 <style>
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 :root{
@@ -243,6 +244,55 @@ tbody tr:hover td input{background:var(--g100)}
 .fila-btn-nao{background:transparent;border:2px solid var(--red);color:var(--red);border-radius:8px;padding:14px 40px;font-size:18px;font-weight:700;cursor:pointer;font-family:inherit;transition:background .15s}
 .fila-btn-nao:hover{background:#fff0f0}
 kbd{background:var(--g200);border-radius:3px;padding:1px 5px;font-family:monospace;font-size:11px;color:var(--g800)}
+
+/* ── DASHBOARD ─────────────────────────────────────────────── */
+.dash-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:20px}
+.dash-header h2{font-size:18px;font-weight:700;color:var(--g800)}
+.dash-btn-refresh{background:transparent;border:1.5px solid var(--g200);color:var(--g600);border-radius:20px;padding:6px 16px;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit;transition:all .15s}
+.dash-btn-refresh:hover{border-color:var(--blue);color:var(--blue)}
+
+/* KPI cards */
+.dash-kpis{display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:14px;margin-bottom:16px}
+.dash-kpi{background:#fff;border-radius:var(--r);box-shadow:var(--sh);padding:20px 22px;position:relative;overflow:hidden}
+.dash-kpi::before{content:'';position:absolute;top:0;left:0;width:4px;height:100%;background:var(--g200)}
+.dash-kpi-hero::before{background:#10b981}
+.dash-kpi-warn::before{background:#f87171}
+.dash-kpi-info::before{background:var(--blue)}
+.dash-kpi-muted::before{background:var(--g400)}
+.dash-kpi-label{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:var(--g600);margin-bottom:8px}
+.dash-kpi-num{font-size:44px;font-weight:800;line-height:1;color:var(--g800);margin-bottom:4px}
+.dash-kpi-hero .dash-kpi-num{color:#059669}
+.dash-kpi-warn .dash-kpi-num{color:#dc2626}
+.dash-kpi-info .dash-kpi-num{color:var(--blue)}
+.dash-kpi-sub{font-size:12px;color:var(--g600)}
+.dash-kpi-sub strong{color:var(--g800)}
+
+/* Grid de gráficos */
+.dash-grid-2{display:grid;grid-template-columns:3fr 2fr;gap:14px;margin-bottom:14px}
+.dash-grid-2b{display:grid;grid-template-columns:2fr 3fr;gap:14px;margin-bottom:14px}
+.dash-card{background:#fff;border-radius:var(--r);box-shadow:var(--sh);padding:20px}
+.dash-card-title{font-size:13px;font-weight:700;color:var(--g600);text-transform:uppercase;letter-spacing:.4px;margin-bottom:14px}
+.dash-chart-wrap{position:relative;height:230px}
+.dash-chart-wrap-sm{position:relative;height:220px}
+
+/* Tabela de últimas candidaturas */
+.dash-table{width:100%;border-collapse:collapse;font-size:13px}
+.dash-table th{text-align:left;padding:7px 10px;border-bottom:2px solid var(--g200);font-size:11px;font-weight:700;text-transform:uppercase;color:var(--g600);letter-spacing:.4px}
+.dash-table td{padding:8px 10px;border-bottom:1px solid var(--g100);vertical-align:middle}
+.dash-table tr:last-child td{border-bottom:none}
+.dash-table tr:hover td{background:var(--g100)}
+.dash-table .td-titulo{max-width:220px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500;color:var(--g800)}
+.dash-table .td-emp{color:var(--g600);font-size:12px;max-width:130px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dash-badge{display:inline-block;border-radius:20px;padding:2px 9px;font-size:11px;font-weight:600;white-space:nowrap}
+.db-enviada{background:#f0fdf4;color:#059669}
+.db-erro{background:#fff1f2;color:#dc2626}
+.db-pulada{background:var(--g100);color:var(--g600)}
+.db-duplicada{background:#faf5ff;color:#7e22ce}
+.db-redirecionado{background:#fefce8;color:#92400e}
+.db-ja_candidatado{background:#ecfeff;color:#0e7490}
+.db-dry_run{background:#f5f3ff;color:#5b21b6}
+.dash-empty{text-align:center;color:var(--g400);padding:32px;font-size:14px}
+@media(max-width:900px){.dash-kpis{grid-template-columns:1fr 1fr}.dash-grid-2,.dash-grid-2b{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
@@ -263,6 +313,7 @@ kbd{background:var(--g200);border-radius:3px;padding:1px 5px;font-family:monospa
 
 <nav>
   <button class="tab-btn active" data-tab="execucao" onclick="switchTab(this,'execucao')">Execução</button>
+  <button class="tab-btn" data-tab="dashboard" onclick="switchTab(this,'dashboard')">Dashboard</button>
   <button class="tab-btn" data-tab="fila" onclick="switchTab(this,'fila')" id="tab-btn-fila">
     Fila de Aprovação<span class="fila-badge" id="fila-badge-nav">0</span>
   </button>
@@ -309,6 +360,69 @@ kbd{background:var(--g200);border-radius:3px;padding:1px 5px;font-family:monospa
     </div>
     <div id="log-area"><span class="log-ts">–</span><span class="log-info">Aguardando início...</span></div>
     <div id="results-row" class="results-row" style="display:none"></div>
+  </div>
+</section>
+
+<!-- ═══ DASHBOARD ═══ -->
+<section id="tab-dashboard" class="tab-content">
+  <div class="dash-header">
+    <h2>Dashboard</h2>
+    <button class="dash-btn-refresh" onclick="loadDashboard()">&#8635; Atualizar</button>
+  </div>
+
+  <!-- KPIs -->
+  <div class="dash-kpis">
+    <div class="dash-kpi dash-kpi-hero">
+      <div class="dash-kpi-label">Currículos Enviados</div>
+      <div class="dash-kpi-num" id="kpi-enviadas">—</div>
+      <div class="dash-kpi-sub" id="kpi-enviadas-hoje">— hoje</div>
+    </div>
+    <div class="dash-kpi dash-kpi-info">
+      <div class="dash-kpi-label">Taxa de Sucesso</div>
+      <div class="dash-kpi-num" id="kpi-taxa">—</div>
+      <div class="dash-kpi-sub">enviadas / processadas</div>
+    </div>
+    <div class="dash-kpi dash-kpi-muted">
+      <div class="dash-kpi-label">Total Processadas</div>
+      <div class="dash-kpi-num" id="kpi-total">—</div>
+      <div class="dash-kpi-sub" id="kpi-hoje-total">— hoje</div>
+    </div>
+    <div class="dash-kpi dash-kpi-warn">
+      <div class="dash-kpi-label">Erros</div>
+      <div class="dash-kpi-num" id="kpi-erros">—</div>
+      <div class="dash-kpi-sub" id="kpi-erros-hoje">— hoje</div>
+    </div>
+  </div>
+
+  <!-- Timeline + Donut -->
+  <div class="dash-grid-2">
+    <div class="dash-card">
+      <div class="dash-card-title">Candidaturas por Dia</div>
+      <div class="dash-chart-wrap"><canvas id="chart-timeline"></canvas></div>
+    </div>
+    <div class="dash-card">
+      <div class="dash-card-title">Distribuição por Status</div>
+      <div class="dash-chart-wrap"><canvas id="chart-donut"></canvas></div>
+    </div>
+  </div>
+
+  <!-- Empresas + Últimas -->
+  <div class="dash-grid-2b">
+    <div class="dash-card">
+      <div class="dash-card-title">Top Empresas</div>
+      <div class="dash-chart-wrap-sm"><canvas id="chart-empresas"></canvas></div>
+    </div>
+    <div class="dash-card">
+      <div class="dash-card-title">Últimas Candidaturas</div>
+      <div style="overflow-y:auto;max-height:234px">
+        <table class="dash-table" id="dash-ultimas">
+          <thead><tr><th>Cargo</th><th>Empresa</th><th>Data</th><th>Status</th></tr></thead>
+          <tbody id="dash-ultimas-body">
+            <tr><td colspan="4" class="dash-empty">Carregando...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
   </div>
 </section>
 
@@ -665,6 +779,7 @@ function switchTab(btn, name) {
   document.querySelectorAll('.tab-btn').forEach(el => el.classList.remove('active'));
   document.getElementById('tab-' + name).classList.add('active');
   btn.classList.add('active');
+  if (name === 'dashboard') loadDashboard();
 }
 
 // ─── TOAST ────────────────────────────────────────────────────────────────────
@@ -719,9 +834,11 @@ function handleMsg(msg) {
     case 'intervention': showIntervention(msg); break;
     case 'done':
       setRunning(false);
-      // Sempre mostra/atualiza o resumo — o servidor pode enviar após force-stop ou fallback
       if (msg.results && Object.values(msg.results).some(v => v > 0))
         showResults(msg.results);
+      // Atualiza dashboard automaticamente se estiver aberto
+      if (document.getElementById('tab-dashboard').classList.contains('active'))
+        loadDashboard();
       break;
     case 'fila_atualizada': renderFila(); break;
   }
@@ -1370,6 +1487,170 @@ function getVal(id) { return (document.getElementById(id) || {}).value || ''; }
 function escHtml(s) {
   return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
                   .replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+
+// ─── DASHBOARD ────────────────────────────────────────────────────────────────
+const DASH_COLORS = {
+  enviada:       {solid:'#10b981', bg:'rgba(16,185,129,.15)'},
+  erro:          {solid:'#f87171', bg:'rgba(248,113,113,.15)'},
+  pulada:        {solid:'#9ca3af', bg:'rgba(156,163,175,.15)'},
+  duplicada:     {solid:'#c084fc', bg:'rgba(192,132,252,.15)'},
+  redirecionado: {solid:'#fbbf24', bg:'rgba(251,191,36,.15)'},
+  ja_candidatado:{solid:'#22d3ee', bg:'rgba(34,211,238,.15)'},
+  dry_run:       {solid:'#a78bfa', bg:'rgba(167,139,250,.15)'},
+};
+const STATUS_LABELS = {
+  enviada:'Enviadas', erro:'Erros', pulada:'Puladas',
+  duplicada:'Duplicadas', redirecionado:'Links ext.', ja_candidatado:'Já candidatado', dry_run:'Dry-run'
+};
+
+let _dashCharts = {};
+
+function _destroyChart(id) {
+  if (_dashCharts[id]) { _dashCharts[id].destroy(); delete _dashCharts[id]; }
+}
+
+function _pct(n, total) {
+  return total > 0 ? Math.round(n / total * 100) + '%' : '0%';
+}
+
+async function loadDashboard() {
+  const d = await fetch('/api/dashboard').then(r => r.json()).catch(() => null);
+  if (!d) return;
+
+  // ── KPIs ──────────────────────────────────────────────────────────────────
+  const env = d.por_status.enviada || 0;
+  const total = d.total || 0;
+  const processadas = total - (d.por_status.pulada || 0) - (d.por_status.duplicada || 0);
+  const taxa = processadas > 0 ? Math.round(env / processadas * 100) : 0;
+  const erros = d.por_status.erro || 0;
+  const hojEnv = d.hoje.enviada || 0;
+  const hojTot = Object.values(d.hoje).reduce((a,b) => a+b, 0);
+  const hojErr = d.hoje.erro || 0;
+
+  document.getElementById('kpi-enviadas').textContent      = env;
+  document.getElementById('kpi-enviadas-hoje').textContent = `+${hojEnv} hoje`;
+  document.getElementById('kpi-taxa').textContent          = taxa + '%';
+  document.getElementById('kpi-total').textContent         = total;
+  document.getElementById('kpi-hoje-total').textContent    = `${hojTot} hoje`;
+  document.getElementById('kpi-erros').textContent         = erros;
+  document.getElementById('kpi-erros-hoje').textContent    = `${hojErr} hoje`;
+
+  // ── Timeline (bar stacked) ─────────────────────────────────────────────────
+  _destroyChart('timeline');
+  const dias = d.por_dia;
+  const labels = dias.map(x => x.data.slice(5)); // MM-DD
+  const statuses = Object.keys(DASH_COLORS);
+  const datasets = statuses.map(st => ({
+    label: STATUS_LABELS[st] || st,
+    data: dias.map(x => x[st] || 0),
+    backgroundColor: DASH_COLORS[st].bg,
+    borderColor: DASH_COLORS[st].solid,
+    borderWidth: 1.5,
+    borderRadius: 3,
+  })).filter(ds => ds.data.some(v => v > 0));
+
+  _dashCharts.timeline = new Chart(document.getElementById('chart-timeline'), {
+    type: 'bar',
+    data: {labels, datasets},
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      plugins: {legend:{display:false}, tooltip:{mode:'index', intersect:false}},
+      scales: {
+        x: {stacked:true, grid:{display:false}, ticks:{color:'#9ca3af', font:{size:11}}},
+        y: {stacked:true, grid:{color:'#f3f4f6'}, ticks:{color:'#9ca3af', font:{size:11}, stepSize:1}},
+      },
+    }
+  });
+
+  // ── Donut ─────────────────────────────────────────────────────────────────
+  _destroyChart('donut');
+  const donutKeys = statuses.filter(s => (d.por_status[s] || 0) > 0);
+  const centerTotalPlugin = {
+    id:'centerTotal',
+    beforeDraw(chart) {
+      const {width, height, ctx} = chart;
+      ctx.save();
+      ctx.font = `700 ${Math.round(height/6)}px -apple-system,sans-serif`;
+      ctx.fillStyle = '#3d3d3d';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(total, width/2, height/2 - height*0.04);
+      ctx.font = `500 ${Math.round(height/12)}px -apple-system,sans-serif`;
+      ctx.fillStyle = '#9ca3af';
+      ctx.fillText('total', width/2, height/2 + height*0.08);
+      ctx.restore();
+    }
+  };
+  _dashCharts.donut = new Chart(document.getElementById('chart-donut'), {
+    type: 'doughnut',
+    data: {
+      labels: donutKeys.map(s => STATUS_LABELS[s] || s),
+      datasets: [{
+        data: donutKeys.map(s => d.por_status[s] || 0),
+        backgroundColor: donutKeys.map(s => DASH_COLORS[s]?.bg || '#e5e7eb'),
+        borderColor:     donutKeys.map(s => DASH_COLORS[s]?.solid || '#9ca3af'),
+        borderWidth: 2, hoverOffset: 6,
+      }]
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      cutout: '62%',
+      plugins: {
+        legend:{position:'bottom', labels:{font:{size:11}, padding:10, usePointStyle:true}},
+        tooltip:{callbacks:{label: ctx => {
+          const pct = _pct(ctx.parsed, total);
+          return ` ${ctx.label}: ${ctx.parsed} (${pct})`;
+        }}}
+      }
+    },
+    plugins: [centerTotalPlugin]
+  });
+
+  // ── Top Empresas (horizontal bar) ─────────────────────────────────────────
+  _destroyChart('empresas');
+  const emps = d.top_empresas.slice(0, 8);
+  const empLabels = emps.map(e => e.empresa.length > 22 ? e.empresa.slice(0,22)+'…' : e.empresa);
+  _dashCharts.empresas = new Chart(document.getElementById('chart-empresas'), {
+    type: 'bar',
+    data: {
+      labels: empLabels,
+      datasets: [
+        {label:'Enviadas', data: emps.map(e => e.enviada||0),
+         backgroundColor:'rgba(16,185,129,.2)', borderColor:'#10b981', borderWidth:1.5, borderRadius:3},
+        {label:'Outros',   data: emps.map(e => (e.total||0) - (e.enviada||0)),
+         backgroundColor:'rgba(156,163,175,.18)', borderColor:'#9ca3af', borderWidth:1.5, borderRadius:3},
+      ]
+    },
+    options: {
+      indexAxis: 'y', responsive: true, maintainAspectRatio: false,
+      plugins: {legend:{position:'bottom', labels:{font:{size:11}, usePointStyle:true}}},
+      scales: {
+        x: {stacked:true, grid:{color:'#f3f4f6'}, ticks:{color:'#9ca3af', font:{size:11}}},
+        y: {stacked:true, grid:{display:false}, ticks:{color:'#6b7280', font:{size:11}}},
+      }
+    }
+  });
+
+  // ── Tabela de últimas ─────────────────────────────────────────────────────
+  const tbody = document.getElementById('dash-ultimas-body');
+  if (!d.ultimas.length) {
+    tbody.innerHTML = '<tr><td colspan="4" class="dash-empty">Nenhuma candidatura ainda.</td></tr>';
+  } else {
+    tbody.innerHTML = d.ultimas.map(u => {
+      const cls = `db-${u.status}`;
+      const lbl = STATUS_LABELS[u.status] || u.status;
+      const titulo = u.titulo || '—';
+      const empresa = u.empresa || '—';
+      const data = (u.data || '').slice(5); // MM-DD
+      return `<tr>
+        <td class="td-titulo" title="${escHtml(titulo)}">${escHtml(titulo)}</td>
+        <td class="td-emp" title="${escHtml(empresa)}">${escHtml(empresa)}</td>
+        <td style="white-space:nowrap;color:var(--g600);font-size:12px">${escHtml(data)}</td>
+        <td><span class="dash-badge ${cls}">${escHtml(lbl)}</span></td>
+      </tr>`;
+    }).join('');
+  }
 }
 
 // ─── INIT ─────────────────────────────────────────────────────────────────────

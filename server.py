@@ -345,6 +345,69 @@ async def revisar_fila():
     return {"ok": True, "aprovadas": aprovadas, "total": len(pendentes), "detalhes": detalhes}
 
 
+@app.get("/api/dashboard")
+async def get_dashboard():
+    """Retorna todos os dados agregados necessários para o Dashboard."""
+    import sqlite3
+    from collections import defaultdict
+
+    db = BASE_DIR / "data" / "aplicadas.db"
+    if not db.exists():
+        return {"total": 0, "por_status": {}, "por_dia": [],
+                "top_empresas": [], "ultimas": [], "hoje": {}}
+
+    conn = sqlite3.connect(str(db))
+    rows = conn.execute(
+        "SELECT status, data, empresa, titulo, job_id FROM candidaturas ORDER BY timestamp DESC"
+    ).fetchall()
+    conn.close()
+
+    from datetime import date
+    hoje_str = str(date.today())
+
+    total = len(rows)
+    por_status: dict[str, int] = defaultdict(int)
+    por_dia_map: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    empresas_map: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    hoje: dict[str, int] = defaultdict(int)
+
+    for status, data, empresa, titulo, job_id in rows:
+        por_status[status] += 1
+        por_dia_map[data or ""][status] += 1
+        if empresa:
+            empresas_map[empresa]["total"] += 1
+            empresas_map[empresa][status] += 1
+        if data == hoje_str:
+            hoje[status] += 1
+
+    # Timeline ordenada
+    por_dia = sorted(
+        [{"data": d, **counts} for d, counts in por_dia_map.items()],
+        key=lambda x: x["data"]
+    )
+
+    # Top 10 empresas por total
+    top_empresas = sorted(
+        [{"empresa": e, **counts} for e, counts in empresas_map.items()],
+        key=lambda x: -x["total"]
+    )[:10]
+
+    # Últimas 20 candidaturas
+    ultimas = [
+        {"job_id": r[4], "titulo": r[3], "empresa": r[2], "status": r[0], "data": r[1]}
+        for r in rows[:20]
+    ]
+
+    return {
+        "total": total,
+        "por_status": dict(por_status),
+        "por_dia": por_dia,
+        "top_empresas": top_empresas,
+        "ultimas": ultimas,
+        "hoje": dict(hoje),
+    }
+
+
 @app.get("/api/redirecionados")
 async def get_redirecionados():
     path = BASE_DIR / "data" / "redirecionados.yaml"
