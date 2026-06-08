@@ -80,12 +80,17 @@ STOPWORDS_CANONICAL = {
     "you", "your",
     # preposições/artigos EN
     "with", "the", "of", "an", "a", "to", "for", "on", "in", "at",
-    "and", "or", "more",
+    "and", "or", "more", "by",
+    # pronomes/quantificadores EN adicionais
+    "any", "all", "some", "other", "same", "just", "also", "even",
+    "who", "whom", "whose", "know", "feel", "use", "using",
     # ruído EN em contextos específicos
     "expectation", "expectations", "expected",  # salary expectation → salario
     "college",                                   # college degree → graduacao (sem "college")
     "degree",                                    # master degree → mestrado; postgraduate degree → pos
     "person",                                    # person with disability → deficiencia
+    "someone", "anyone", "anybody", "nobody",    # referral: "referred by someone" → indicacao
+    "conducting", "interviews", "interview",     # "comfortable conducting interviews" → confortavel ingles
     "about",
     # interrogativas PT
     "quantos", "quantas", "quanto", "qual", "quais", "como",
@@ -93,14 +98,16 @@ STOPWORDS_CANONICAL = {
     "voce", "seu", "sua",
     # preposições/artigos PT
     "de", "da", "do", "com", "em", "o", "a", "os", "as", "um", "uma",
-    "para", "no", "na", "nos", "nas", "ao", "aos", "e", "ou",
+    "para", "por", "no", "na", "nos", "nas", "ao", "aos", "e", "ou",
     # PT funcionais
     "que", "quem", "onde", "quando", "porque", "mas", "nem", "ate",
     "apenas", "mesmo", "ja", "ainda", "sempre", "nunca", "tambem",
     "todo", "toda", "todos", "todas", "esse", "essa", "este", "esta",
     "algum", "alguma", "outro", "outra", "muito", "mais", "menos",
     # auxiliares PT
-    "ter", "tem", "tinha", "possui", "posso", "pode", "podem",
+    "ter", "tem", "tinha", "tinha", "possui", "posso", "pode", "podem",
+    "foi", "era", "sera", "ser", "se", "sente", "sinto",
+    "alguem", "ninguem", "todo", "algum",
     # modificadores genéricos de salário
     "expectativa", "pretendido",
     # outros PT funcionais
@@ -178,9 +185,25 @@ SINONIMOS = {
     "team": "equipe", "equipe": "equipe",
     "project": "projeto", "projeto": "projeto",
     "leadership": "lideranca", "lideranca": "lideranca",
-    # deficiência
+    # deficiência / incapacidade
     "disability": "deficiencia", "deficiencia": "deficiencia",
+    "disabilities": "deficiencia",
+    "incapacity": "deficiencia", "incapacidade": "deficiencia",
+    "incapacidades": "deficiencia",
     "pcd": "deficiencia",
+    # indicação / referral
+    "referral": "indicacao", "referred": "indicacao", "refer": "indicacao",
+    "referrer": "indicacao", "referencia": "indicacao",
+    "indicado": "indicacao", "indicacao": "indicacao",
+    "indicated": "indicacao",
+    # recomendação
+    "recommendation": "recomendacao", "recommend": "recomendacao",
+    "recommends": "recomendacao", "recommended": "recomendacao",
+    "recomendacao": "recomendacao", "recomendado": "recomendacao",
+    "recomendacao": "recomendacao",
+    # conforto com inglês
+    "comfortable": "confortavel", "confortavel": "confortavel",
+    "confortavelmente": "confortavel",
     # disponibilidade (willing = disponível, não "disposto")
     "willing": "disponivel", "disposto": "disponivel",
     # modalidade de trabalho
