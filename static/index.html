@@ -219,6 +219,21 @@ tbody tr:hover td input{background:var(--g100)}
 .btn-nao{background:transparent;border:1.5px solid var(--red);color:var(--red);border-radius:6px;padding:5px 12px;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit}
 .btn-nao:hover{background:#fff0f0}
 .fila-empty{text-align:center;color:var(--g600);padding:32px;font-size:14px}
+/* Painel de decisão rápida */
+.fila-dec-header{display:flex;align-items:center;gap:10px;margin-bottom:10px}
+.fila-dec-label{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:var(--g600)}
+.fila-dec-counter{font-size:12px;color:var(--g600)}
+.fila-dec-titulo{font-size:18px;font-weight:700;color:var(--g800);margin-bottom:4px;line-height:1.3}
+.fila-dec-meta{font-size:13px;color:var(--g600);margin-bottom:6px}
+.fila-dec-link{font-size:12px;color:var(--blue);margin-bottom:18px;display:inline-block}
+.fila-dec-btns{display:flex;gap:14px;margin-bottom:12px}
+.fila-btn-sim{background:var(--green);color:#fff;border:none;border-radius:8px;padding:14px 40px;font-size:18px;font-weight:700;cursor:pointer;font-family:inherit;transition:transform .1s,box-shadow .1s;box-shadow:0 2px 8px rgba(5,118,66,.25)}
+.fila-btn-sim:hover{transform:translateY(-1px);box-shadow:0 4px 12px rgba(5,118,66,.35)}
+.fila-btn-sim:active{transform:translateY(0)}
+.fila-btn-nao{background:transparent;border:2px solid var(--red);color:var(--red);border-radius:8px;padding:14px 40px;font-size:18px;font-weight:700;cursor:pointer;font-family:inherit;transition:background .15s}
+.fila-btn-nao:hover{background:#fff0f0}
+.fila-dec-kbd{font-size:11px;color:var(--g400)}
+kbd{background:var(--g200);border-radius:3px;padding:1px 5px;font-family:monospace;font-size:11px;color:var(--g800)}
 </style>
 </head>
 <body>
@@ -290,13 +305,26 @@ tbody tr:hover td input{background:var(--g100)}
 
 <!-- ═══ FILA DE APROVAÇÃO ═══ -->
 <section id="tab-fila" class="tab-content">
+
+  <!-- Painel de decisão rápida — botões sempre na mesma posição -->
+  <div id="fila-decisao" class="card" style="display:none">
+    <div class="fila-dec-header">
+      <span class="fila-dec-label">Próxima decisão</span>
+      <span id="fila-dec-counter" class="fila-dec-counter"></span>
+    </div>
+    <div id="fila-dec-titulo" class="fila-dec-titulo"></div>
+    <div id="fila-dec-meta" class="fila-dec-meta"></div>
+    <a id="fila-dec-link" href="#" target="_blank" class="fila-dec-link">Abrir no LinkedIn</a>
+    <div class="fila-dec-btns">
+      <button id="fila-btn-sim" class="fila-btn-sim" onclick="filaQuickSim()">SIM</button>
+      <button id="fila-btn-nao" class="fila-btn-nao" onclick="filaQuickNao()">NÃO</button>
+    </div>
+    <div class="fila-dec-kbd">Atalhos: <kbd>S</kbd> = SIM &nbsp; <kbd>N</kbd> = NÃO</div>
+  </div>
+
+  <!-- Tabela completa -->
   <div class="card">
-    <div class="card-title">Fila de Aprovação</div>
-    <p class="hint" style="margin-bottom:16px">
-      Vagas encontradas na busca que estão fora dos termos principais (ex.: "FBS Analyst", "Physics Tutor").
-      Clique <strong>SIM</strong> para candidatar na próxima execução do bot ou <strong>NÃO</strong> para descartar.
-      Aprovadas ficam na lista até serem processadas com sucesso.
-    </p>
+    <div class="card-title">Todas as vagas na fila</div>
     <div class="fila-actions">
       <button class="btn-approve-all" onclick="filaAprovarTodas()">Aprovar Todas</button>
       <button class="btn-reject-all" onclick="filaRejeitarTodas()">Recusar Todas</button>
@@ -761,14 +789,54 @@ function skipIntervention(markApplied = false) {
 }
 
 // ─── FILA DE APROVAÇÃO ────────────────────────────────────────────────────────
+let _filaPendentes = [];
+
+function _atualizarPainelDecisao() {
+  const panel = document.getElementById('fila-decisao');
+  if (!_filaPendentes.length) { panel.style.display = 'none'; return; }
+  const item = _filaPendentes[0];
+  panel.style.display = 'block';
+  document.getElementById('fila-dec-titulo').textContent = item.titulo;
+  document.getElementById('fila-dec-meta').textContent = item.empresa + (item.motivo ? ' · ' + item.motivo : '');
+  document.getElementById('fila-dec-link').href = item.url || '#';
+  document.getElementById('fila-dec-counter').textContent =
+    `${_filaPendentes.length} pendente${_filaPendentes.length !== 1 ? 's' : ''}`;
+}
+
+async function filaQuickSim() {
+  if (!_filaPendentes.length) return;
+  const item = _filaPendentes[0];
+  await fetch(`/api/fila/${item.job_id}/aprovar`, {method:'POST'});
+  toast(`Aprovada: ${item.titulo.slice(0,40)}`);
+  await renderFila();
+}
+
+async function filaQuickNao() {
+  if (!_filaPendentes.length) return;
+  const item = _filaPendentes[0];
+  await fetch(`/api/fila/${item.job_id}/rejeitar`, {method:'POST'});
+  await renderFila();
+}
+
+// Atalhos S e N quando a aba Fila está ativa e nenhum input tem foco
+document.addEventListener('keydown', e => {
+  const filaAtiva = document.getElementById('tab-fila').classList.contains('active');
+  const inputFocado = ['INPUT','TEXTAREA','SELECT'].includes(document.activeElement.tagName);
+  const overlayAberto = !document.getElementById('interv-overlay').classList.contains('hidden');
+  if (!filaAtiva || inputFocado || overlayAberto) return;
+  if (e.key.toLowerCase() === 's') { e.preventDefault(); filaQuickSim(); }
+  if (e.key.toLowerCase() === 'n') { e.preventDefault(); filaQuickNao(); }
+});
+
 async function renderFila() {
   const items = await fetch('/api/fila').then(r => r.json()).catch(() => []);
   const tbody = document.getElementById('fila-tbody');
   const counts = document.getElementById('fila-counts');
-  const pendentes = items.filter(i => i.status === 'pendente').length;
+  _filaPendentes = items.filter(i => i.status === 'pendente');
   const aprovadas = items.filter(i => i.status === 'aprovado').length;
-  counts.textContent = `${pendentes} pendente${pendentes !== 1 ? 's' : ''}, ${aprovadas} aprovada${aprovadas !== 1 ? 's' : ''} aguardando bot`;
-  atualizarFilaBadge({pendente: pendentes, aprovado: aprovadas});
+  counts.textContent = `${_filaPendentes.length} pendente${_filaPendentes.length !== 1 ? 's' : ''}, ${aprovadas} aprovada${aprovadas !== 1 ? 's' : ''} aguardando bot`;
+  atualizarFilaBadge({pendente: _filaPendentes.length, aprovado: aprovadas});
+  _atualizarPainelDecisao();
 
   if (!items.length) {
     tbody.innerHTML = '<tr><td colspan="5" class="fila-empty">Nenhuma vaga na fila.</td></tr>';
