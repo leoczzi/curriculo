@@ -748,19 +748,40 @@ def _aguardar_confirmacao_usuario(page: Page, vaga: dict, config: dict) -> str:
 
 
 def _fechar_modal(page: Page) -> None:
+    """Fecha o modal Easy Apply, lidando com o overlay de confirmação de descarte."""
     try:
-        btn = page.query_selector(SEL_BTN_FECHAR)
-        if btn:
-            btn.click()
-            time.sleep(1)
-            # Confirma descarte se aparecer popup
-            btn_descartar = page.query_selector(
-                "button[aria-label='Descartar'], button[aria-label='Discard']"
+        # 1) Se o overlay de confirmação de descarte JÁ está visível, descarta direto
+        #    (evita o timeout de 30s tentando clicar atrás dele)
+        overlay = page.query_selector(
+            "[data-test-modal-id='data-test-easy-apply-discard-confirmation']"
+        )
+        if overlay:
+            btn_descartar = overlay.query_selector(
+                "button[aria-label='Descartar'], button[aria-label='Discard'], "
+                "button[data-test-dialog-primary-btn]"
             )
             if btn_descartar:
-                btn_descartar.click()
-    except Exception:
-        pass
+                btn_descartar.click(timeout=3000)
+                return
+
+        # 2) Tenta fechar normalmente (X / Fechar)
+        btn = page.query_selector(SEL_BTN_FECHAR)
+        if btn:
+            btn.click(timeout=5000)
+            time.sleep(0.8)
+            # 3) Se apareceu o overlay de descarte após clicar em Fechar, confirma
+            overlay2 = page.query_selector(
+                "[data-test-modal-id='data-test-easy-apply-discard-confirmation']"
+            )
+            if overlay2:
+                btn2 = overlay2.query_selector(
+                    "button[aria-label='Descartar'], button[aria-label='Discard'], "
+                    "button[data-test-dialog-primary-btn]"
+                )
+                if btn2:
+                    btn2.click(timeout=3000)
+    except Exception as e:
+        logger.debug(f"_fechar_modal: {e}")
 
 
 def _clicar_botao_confirmacao(page: Page, textos: tuple) -> str | None:
