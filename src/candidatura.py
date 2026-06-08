@@ -335,7 +335,7 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict, dry_run: bool = Fa
 
         # Percorre os passos do formulário
         passos_completados = 0
-        max_passos = 15
+        max_passos = 25
 
         while passos_completados < max_passos:
             aguardar(config)
