@@ -219,6 +219,9 @@ tbody tr:hover td input{background:var(--g100)}
 .btn-nao{background:transparent;border:1.5px solid var(--red);color:var(--red);border-radius:6px;padding:5px 12px;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit}
 .btn-nao:hover{background:#fff0f0}
 .fila-empty{text-align:center;color:var(--g600);padding:32px;font-size:14px}
+.btn-revisar{background:var(--blue);color:#fff;padding:8px 18px;border:none;border-radius:20px;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit;transition:opacity .15s}
+.btn-revisar:hover{opacity:.85}
+.btn-revisar:disabled{opacity:.4;cursor:not-allowed}
 /* Painel de decisão rápida */
 .fila-dec-header{display:flex;align-items:center;gap:10px;margin-bottom:10px}
 .fila-dec-label{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:var(--g600)}
@@ -325,8 +328,12 @@ kbd{background:var(--g200);border-radius:3px;padding:1px 5px;font-family:monospa
   <div class="card">
     <div class="card-title">Todas as vagas na fila</div>
     <div class="fila-actions">
-      <button class="btn-approve-all" onclick="filaAprovarTodas()">Aprovar Todas</button>
-      <button class="btn-reject-all" onclick="filaRejeitarTodas()">Recusar Todas</button>
+      <button id="btn-revisar" class="btn-revisar" onclick="filaRevisar()" title="Aprova automaticamente as vagas aderentes às palavras-chave">Revisar</button>
+      <select id="fila-filtro-motivo" onchange="filaAplicarFiltro()" style="padding:7px 10px;border:1.5px solid var(--g200);border-radius:6px;font-size:13px;font-family:inherit;color:var(--g800)">
+        <option value="">Todos os motivos</option>
+      </select>
+      <button id="btn-aprovar-all" class="btn-approve-all" onclick="filaAprovarTodas()">Aprovar Todas</button>
+      <button id="btn-rejeitar-all" class="btn-reject-all" onclick="filaRejeitarTodas()">Recusar Todas</button>
       <span class="fila-counts" id="fila-counts"></span>
     </div>
     <table class="fila-table">
@@ -335,12 +342,13 @@ kbd{background:var(--g200);border-radius:3px;padding:1px 5px;font-family:monospa
           <th>Vaga</th>
           <th>Empresa</th>
           <th>Data</th>
+          <th>Motivo</th>
           <th>Status</th>
           <th class="td-actions">Ação</th>
         </tr>
       </thead>
       <tbody id="fila-tbody">
-        <tr><td colspan="5" class="fila-empty">Carregando...</td></tr>
+        <tr><td colspan="6" class="fila-empty">Carregando...</td></tr>
       </tbody>
     </table>
   </div>
@@ -614,7 +622,7 @@ function handleMsg(msg) {
     case 'status': setRunning(msg.running); break;
     case 'intervention': playBeep(3); showIntervention(msg); break;
     case 'done':   setRunning(false); if(msg.results) showResults(msg.results); break;
-    case 'fila_atualizada': renderFila(); atualizarFilaBadge(msg.contagem); break;
+    case 'fila_atualizada': renderFila(); break;
   }
 }
 
@@ -791,7 +799,10 @@ function skipIntervention(markApplied = false) {
 }
 
 // ─── FILA DE APROVAÇÃO ────────────────────────────────────────────────────────
-let _filaPendentes = [];
+let _filaTodos = [];        // todos os itens carregados da API
+let _filaFiltrados = [];    // itens depois de aplicar filtro de motivo
+let _filaPendentes = [];    // pendentes do filtro atual (para o painel rápido)
+let _filaFiltroAtivo = '';  // motivo selecionado no select
 
 function _atualizarPainelDecisao() {
   const panel = document.getElementById('fila-decisao');
@@ -831,31 +842,75 @@ document.addEventListener('keydown', e => {
 });
 
 async function renderFila() {
-  const items = await fetch('/api/fila').then(r => r.json()).catch(() => []);
-  const tbody = document.getElementById('fila-tbody');
+  _filaTodos = await fetch('/api/fila').then(r => r.json()).catch(() => []);
+
+  // Atualiza opções do select de motivo
+  const sel = document.getElementById('fila-filtro-motivo');
+  const motivos = [...new Set(_filaTodos.map(i => i.motivo || '').filter(Boolean))];
+  const valorAtual = sel.value;
+  sel.innerHTML = '<option value="">Todos os motivos</option>';
+  motivos.forEach(m => {
+    const op = document.createElement('option');
+    op.value = m; op.textContent = m;
+    if (m === valorAtual) op.selected = true;
+    sel.appendChild(op);
+  });
+  _filaFiltroAtivo = sel.value;
+
+  _renderFilaFiltrada();
+}
+
+function filaAplicarFiltro() {
+  _filaFiltroAtivo = document.getElementById('fila-filtro-motivo').value;
+  _renderFilaFiltrada();
+}
+
+function _renderFilaFiltrada() {
+  // Aplica filtro
+  _filaFiltrados = _filaFiltroAtivo
+    ? _filaTodos.filter(i => (i.motivo || '') === _filaFiltroAtivo)
+    : _filaTodos;
+
+  _filaPendentes = _filaFiltrados.filter(i => i.status === 'pendente');
+  const aprovadas = _filaFiltrados.filter(i => i.status === 'aprovado').length;
+  const totalPendentes = _filaTodos.filter(i => i.status === 'pendente').length;
+  const totalAprovadas = _filaTodos.filter(i => i.status === 'aprovado').length;
+
+  // Contadores
   const counts = document.getElementById('fila-counts');
-  _filaPendentes = items.filter(i => i.status === 'pendente');
-  const aprovadas = items.filter(i => i.status === 'aprovado').length;
-  counts.textContent = `${_filaPendentes.length} pendente${_filaPendentes.length !== 1 ? 's' : ''}, ${aprovadas} aprovada${aprovadas !== 1 ? 's' : ''} aguardando bot`;
-  atualizarFilaBadge({pendente: _filaPendentes.length, aprovado: aprovadas});
+  const sufixo = _filaFiltroAtivo ? ` (filtro: "${_filaFiltroAtivo}")` : '';
+  counts.textContent = `${totalPendentes} pendente${totalPendentes!==1?'s':''}, ${totalAprovadas} aprovada${totalAprovadas!==1?'s':''}${sufixo}`;
+  atualizarFilaBadge({pendente: totalPendentes, aprovado: totalAprovadas});
+
+  // Botões condicionais
+  const temFiltro = !!_filaFiltroAtivo;
+  document.getElementById('btn-aprovar-all').textContent =
+    temFiltro ? 'Aprovar Todas (Filtro)' : 'Aprovar Todas';
+  document.getElementById('btn-rejeitar-all').textContent =
+    temFiltro ? 'Recusar Todas (Filtro)' : 'Recusar Todas';
+
+  // Painel de decisão rápida usa os pendentes do filtro
   _atualizarPainelDecisao();
 
-  if (!items.length) {
-    tbody.innerHTML = '<tr><td colspan="5" class="fila-empty">Nenhuma vaga na fila.</td></tr>';
+  // Tabela
+  const tbody = document.getElementById('fila-tbody');
+  if (!_filaFiltrados.length) {
+    tbody.innerHTML = '<tr><td colspan="6" class="fila-empty">Nenhuma vaga na fila' +
+      (temFiltro ? ' com este filtro.' : '.') + '</td></tr>';
     return;
   }
   tbody.innerHTML = '';
-  items.forEach(item => {
+  _filaFiltrados.forEach(item => {
     const tr = document.createElement('tr');
     if (item.status === 'aprovado') tr.className = 'aprovado';
     const statusLabel = item.status === 'aprovado'
       ? '<span class="td-status">Aprovada</span>'
       : '<span style="color:var(--g600)">Pendente</span>';
     tr.innerHTML = `
-      <td><a href="${escHtml(item.url)}" target="_blank" style="color:var(--blue);text-decoration:none;font-weight:500">${escHtml(item.titulo)}</a>
-          <div style="font-size:11px;color:var(--g600);margin-top:2px">${escHtml(item.motivo||'')}</div></td>
+      <td><a href="${escHtml(item.url)}" target="_blank" style="color:var(--blue);text-decoration:none;font-weight:500">${escHtml(item.titulo)}</a></td>
       <td>${escHtml(item.empresa)}</td>
-      <td style="white-space:nowrap">${escHtml(item.data_adicionado||'')}</td>
+      <td style="white-space:nowrap;font-size:12px">${escHtml(item.data_adicionado||'')}</td>
+      <td style="font-size:12px;color:var(--g600)">${escHtml(item.motivo||'')}</td>
       <td>${statusLabel}</td>
       <td class="td-actions">
         <button class="btn-sim" onclick="filaAprovar('${escHtml(item.job_id)}')"
@@ -884,16 +939,47 @@ async function filaRejeitar(jobId) {
   await renderFila();
 }
 
-async function filaAprovarTodas() {
-  const r = await fetch('/api/fila/aprovar-todas', {method:'POST'}).then(x=>x.json());
+async function filaRevisar() {
+  const btn = document.getElementById('btn-revisar');
+  btn.textContent = 'Revisando...'; btn.disabled = true;
+  const r = await fetch('/api/fila/revisar', {method:'POST'}).then(x=>x.json());
   await renderFila();
-  toast(`${r.count} vaga(s) aprovadas.`);
+  btn.textContent = 'Revisar'; btn.disabled = false;
+  if (r.aprovadas > 0) {
+    let msg = `${r.aprovadas} vaga(s) aprovadas automaticamente:`;
+    r.detalhes.forEach(d => { msg += `\n  • ${d.titulo.slice(0,45)} (${d.score}%)`; });
+    appendLog(msg, 'success');
+    toast(`${r.aprovadas} vaga(s) aprovadas pela revisão.`);
+  } else {
+    toast('Nenhuma vaga aderente às palavras-chave encontrada.', false);
+  }
+}
+
+async function filaAprovarTodas() {
+  if (_filaFiltroAtivo) {
+    // Aprova apenas os pendentes do filtro atual
+    const pendentes = _filaPendentes.map(i => i.job_id);
+    await Promise.all(pendentes.map(id => fetch(`/api/fila/${id}/aprovar`, {method:'POST'})));
+    await renderFila();
+    toast(`${pendentes.length} vaga(s) aprovadas (filtro: "${_filaFiltroAtivo}").`);
+  } else {
+    const r = await fetch('/api/fila/aprovar-todas', {method:'POST'}).then(x=>x.json());
+    await renderFila();
+    toast(`${r.count} vaga(s) aprovadas.`);
+  }
 }
 
 async function filaRejeitarTodas() {
-  const r = await fetch('/api/fila/rejeitar-todas', {method:'POST'}).then(x=>x.json());
-  await renderFila();
-  toast(`${r.count} vaga(s) recusadas.`);
+  if (_filaFiltroAtivo) {
+    const pendentes = _filaPendentes.map(i => i.job_id);
+    await Promise.all(pendentes.map(id => fetch(`/api/fila/${id}/rejeitar`, {method:'POST'})));
+    await renderFila();
+    toast(`${pendentes.length} vaga(s) recusadas (filtro: "${_filaFiltroAtivo}").`);
+  } else {
+    const r = await fetch('/api/fila/rejeitar-todas', {method:'POST'}).then(x=>x.json());
+    await renderFila();
+    toast(`${r.count} vaga(s) recusadas.`);
+  }
 }
 
 // ─── RESTART ──────────────────────────────────────────────────────────────────

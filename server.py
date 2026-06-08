@@ -279,6 +279,36 @@ async def rejeitar_todas_vagas():
     return {"ok": True, "count": count}
 
 
+@app.post("/api/fila/revisar")
+async def revisar_fila():
+    """Revisa todas as pendentes contra as palavras-chave configuradas.
+    Auto-aprova as aderentes (token_set_ratio ≥ 65 com qualquer keyword)."""
+    from src import fila, rastreamento
+    from src.matcher import canonicalizar
+    from rapidfuzz import fuzz
+
+    config = _load(CONFIG_PATH)
+    keywords = config.get("busca", {}).get("palavras_chave", [])
+    kw_canons = [canonicalizar(k) for k in keywords if canonicalizar(k)]
+
+    pendentes = fila.listar(status="pendente")
+    aprovadas, detalhes = 0, []
+
+    for item in pendentes:
+        titulo_canon = canonicalizar(item["titulo"])
+        if not titulo_canon or not kw_canons:
+            continue
+        melhor_score = max(fuzz.token_set_ratio(titulo_canon, kc) for kc in kw_canons)
+        if melhor_score >= 65:
+            fila.aprovar(item["job_id"])
+            rastreamento.remover(item["job_id"])
+            aprovadas += 1
+            detalhes.append({"titulo": item["titulo"], "score": melhor_score})
+
+    _enqueue({"type": "fila_atualizada", "contagem": fila.contagem()})
+    return {"ok": True, "aprovadas": aprovadas, "total": len(pendentes), "detalhes": detalhes}
+
+
 @app.get("/api/redirecionados")
 async def get_redirecionados():
     path = BASE_DIR / "data" / "redirecionados.yaml"
