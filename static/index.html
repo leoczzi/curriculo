@@ -688,7 +688,7 @@ function handleMsg(msg) {
   switch (msg.type) {
     case 'log':    appendLog(msg.message, msg.level || 'info'); break;
     case 'status': setRunning(msg.running); break;
-    case 'intervention': playBeep(3); showIntervention(msg); break;
+    case 'intervention': showIntervention(msg); break;
     case 'done':   setRunning(false); if(msg.results) showResults(msg.results); break;
     case 'fila_atualizada': renderFila(); break;
   }
@@ -776,7 +776,7 @@ function showIntervention(msg) {
 
   // Alerta quando todas as abas paralelas estão esperando resposta
   const maxP = parseInt(document.getElementById('exec-paralelo').value || '1');
-  if (_interventionQueue.length >= maxP && maxP > 1) {
+  if (_interventionQueue.length >= maxP - 1 && maxP > 1) {
     playBeep(5);  // alerta mais urgente
     appendLog(
       `Todas as ${maxP} abas paralelas aguardam sua resposta — responda as perguntas para continuar.`,
