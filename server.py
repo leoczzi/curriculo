@@ -237,6 +237,48 @@ async def post_respostas(request: Request):
     return {"ok": True}
 
 
+@app.get("/api/fila")
+async def get_fila():
+    from src import fila
+    return fila.listar()
+
+
+@app.post("/api/fila/{job_id}/aprovar")
+async def aprovar_vaga(job_id: str):
+    from src import fila, rastreamento
+    fila.aprovar(job_id)
+    rastreamento.remover(job_id)   # permite retry se estava bloqueado no banco
+    _enqueue({"type": "fila_atualizada", "contagem": fila.contagem()})
+    return {"ok": True}
+
+
+@app.post("/api/fila/{job_id}/rejeitar")
+async def rejeitar_vaga(job_id: str):
+    from src import fila
+    fila.rejeitar(job_id)
+    _enqueue({"type": "fila_atualizada", "contagem": fila.contagem()})
+    return {"ok": True}
+
+
+@app.post("/api/fila/aprovar-todas")
+async def aprovar_todas_vagas():
+    from src import fila, rastreamento
+    items = fila.listar(status="pendente")
+    for item in items:
+        rastreamento.remover(item["job_id"])
+    count = fila.aprovar_todas()
+    _enqueue({"type": "fila_atualizada", "contagem": fila.contagem()})
+    return {"ok": True, "count": count}
+
+
+@app.post("/api/fila/rejeitar-todas")
+async def rejeitar_todas_vagas():
+    from src import fila
+    count = fila.rejeitar_todas()
+    _enqueue({"type": "fila_atualizada", "contagem": fila.contagem()})
+    return {"ok": True, "count": count}
+
+
 @app.get("/api/redirecionados")
 async def get_redirecionados():
     path = BASE_DIR / "data" / "redirecionados.yaml"

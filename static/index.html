@@ -200,6 +200,25 @@ tbody tr:hover td input{background:var(--g100)}
 .hint{background:#fffbeb;border:1px solid #fde68a;border-radius:6px;padding:11px 14px;font-size:13px;color:#92400e;margin-bottom:16px}
 .interv-badge{background:var(--orange);color:#fff;border-radius:20px;padding:3px 10px;font-size:12px;font-weight:700}
 .ov-job-tag{font-size:13px;font-weight:600;color:var(--blue);background:var(--blue-lt);border-radius:20px;padding:4px 12px;display:inline-block}
+/* Fila de aprovação */
+.fila-badge{background:var(--orange);color:#fff;border-radius:10px;padding:1px 7px;font-size:11px;font-weight:700;margin-left:5px;display:none}
+.fila-actions{display:flex;gap:10px;margin-bottom:14px;align-items:center;flex-wrap:wrap}
+.fila-counts{font-size:13px;color:var(--g600);margin-left:auto}
+.btn-approve-all{background:var(--green);color:#fff;padding:8px 18px;border:none;border-radius:20px;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit}
+.btn-approve-all:hover{background:#045c33}
+.btn-reject-all{background:transparent;border:1.5px solid var(--red);color:var(--red);padding:8px 16px;border-radius:20px;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit}
+.btn-reject-all:hover{background:#fff0f0}
+.fila-table{width:100%;border-collapse:collapse;font-size:14px}
+.fila-table th{text-align:left;padding:9px 12px;background:var(--g100);border-bottom:2px solid var(--g200);font-size:11px;font-weight:700;text-transform:uppercase;color:var(--g600);letter-spacing:.4px}
+.fila-table td{border-bottom:1px solid var(--g200);padding:10px 12px;vertical-align:middle}
+.fila-table tr.aprovado td{background:#f0fdf4}
+.fila-table tr.aprovado .td-status{color:var(--green);font-weight:600}
+.fila-table .td-actions{width:140px;white-space:nowrap}
+.btn-sim{background:var(--green);color:#fff;border:none;border-radius:6px;padding:5px 14px;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit;transition:opacity .15s}
+.btn-sim:disabled{opacity:.4;cursor:not-allowed}
+.btn-nao{background:transparent;border:1.5px solid var(--red);color:var(--red);border-radius:6px;padding:5px 12px;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit}
+.btn-nao:hover{background:#fff0f0}
+.fila-empty{text-align:center;color:var(--g600);padding:32px;font-size:14px}
 </style>
 </head>
 <body>
@@ -220,6 +239,9 @@ tbody tr:hover td input{background:var(--g100)}
 
 <nav>
   <button class="tab-btn active" data-tab="execucao" onclick="switchTab(this,'execucao')">Execução</button>
+  <button class="tab-btn" data-tab="fila" onclick="switchTab(this,'fila')" id="tab-btn-fila">
+    Fila de Aprovação<span class="fila-badge" id="fila-badge-nav">0</span>
+  </button>
   <button class="tab-btn" data-tab="curriculo" onclick="switchTab(this,'curriculo')">Currículo</button>
   <button class="tab-btn" data-tab="busca" onclick="switchTab(this,'busca')">Busca</button>
   <button class="tab-btn" data-tab="perfil" onclick="switchTab(this,'perfil')">Perfil</button>
@@ -263,6 +285,37 @@ tbody tr:hover td input{background:var(--g100)}
     </div>
     <div id="log-area"><span class="log-ts">–</span><span class="log-info">Aguardando início...</span></div>
     <div id="results-row" class="results-row" style="display:none"></div>
+  </div>
+</section>
+
+<!-- ═══ FILA DE APROVAÇÃO ═══ -->
+<section id="tab-fila" class="tab-content">
+  <div class="card">
+    <div class="card-title">Fila de Aprovação</div>
+    <p class="hint" style="margin-bottom:16px">
+      Vagas encontradas na busca que estão fora dos termos principais (ex.: "FBS Analyst", "Physics Tutor").
+      Clique <strong>SIM</strong> para candidatar na próxima execução do bot ou <strong>NÃO</strong> para descartar.
+      Aprovadas ficam na lista até serem processadas com sucesso.
+    </p>
+    <div class="fila-actions">
+      <button class="btn-approve-all" onclick="filaAprovarTodas()">Aprovar Todas</button>
+      <button class="btn-reject-all" onclick="filaRejeitarTodas()">Recusar Todas</button>
+      <span class="fila-counts" id="fila-counts"></span>
+    </div>
+    <table class="fila-table">
+      <thead>
+        <tr>
+          <th>Vaga</th>
+          <th>Empresa</th>
+          <th>Data</th>
+          <th>Status</th>
+          <th class="td-actions">Ação</th>
+        </tr>
+      </thead>
+      <tbody id="fila-tbody">
+        <tr><td colspan="5" class="fila-empty">Carregando...</td></tr>
+      </tbody>
+    </table>
   </div>
 </section>
 
@@ -531,6 +584,7 @@ function handleMsg(msg) {
     case 'status': setRunning(msg.running); break;
     case 'intervention': playBeep(3); showIntervention(msg); break;
     case 'done':   setRunning(false); if(msg.results) showResults(msg.results); break;
+    case 'fila_atualizada': renderFila(); atualizarFilaBadge(msg.contagem); break;
   }
 }
 
@@ -704,6 +758,72 @@ function skipIntervention(markApplied = false) {
   } else {
     setRunning(true);
   }
+}
+
+// ─── FILA DE APROVAÇÃO ────────────────────────────────────────────────────────
+async function renderFila() {
+  const items = await fetch('/api/fila').then(r => r.json()).catch(() => []);
+  const tbody = document.getElementById('fila-tbody');
+  const counts = document.getElementById('fila-counts');
+  const pendentes = items.filter(i => i.status === 'pendente').length;
+  const aprovadas = items.filter(i => i.status === 'aprovado').length;
+  counts.textContent = `${pendentes} pendente${pendentes !== 1 ? 's' : ''}, ${aprovadas} aprovada${aprovadas !== 1 ? 's' : ''} aguardando bot`;
+  atualizarFilaBadge({pendente: pendentes, aprovado: aprovadas});
+
+  if (!items.length) {
+    tbody.innerHTML = '<tr><td colspan="5" class="fila-empty">Nenhuma vaga na fila.</td></tr>';
+    return;
+  }
+  tbody.innerHTML = '';
+  items.forEach(item => {
+    const tr = document.createElement('tr');
+    if (item.status === 'aprovado') tr.className = 'aprovado';
+    const statusLabel = item.status === 'aprovado'
+      ? '<span class="td-status">Aprovada</span>'
+      : '<span style="color:var(--g600)">Pendente</span>';
+    tr.innerHTML = `
+      <td><a href="${escHtml(item.url)}" target="_blank" style="color:var(--blue);text-decoration:none;font-weight:500">${escHtml(item.titulo)}</a>
+          <div style="font-size:11px;color:var(--g600);margin-top:2px">${escHtml(item.motivo||'')}</div></td>
+      <td>${escHtml(item.empresa)}</td>
+      <td style="white-space:nowrap">${escHtml(item.data_adicionado||'')}</td>
+      <td>${statusLabel}</td>
+      <td class="td-actions">
+        <button class="btn-sim" onclick="filaAprovar('${escHtml(item.job_id)}')"
+          ${item.status==='aprovado'?'disabled':''}>SIM</button>
+        <button class="btn-nao" onclick="filaRejeitar('${escHtml(item.job_id)}')">NÃO</button>
+      </td>`;
+    tbody.appendChild(tr);
+  });
+}
+
+function atualizarFilaBadge(contagem) {
+  const b = document.getElementById('fila-badge-nav');
+  const n = (contagem && contagem.pendente) || 0;
+  if (n > 0) { b.textContent = n; b.style.display = 'inline'; }
+  else { b.style.display = 'none'; }
+}
+
+async function filaAprovar(jobId) {
+  await fetch(`/api/fila/${jobId}/aprovar`, {method:'POST'});
+  await renderFila();
+  toast('Vaga aprovada — será candidatada na próxima execução.');
+}
+
+async function filaRejeitar(jobId) {
+  await fetch(`/api/fila/${jobId}/rejeitar`, {method:'POST'});
+  await renderFila();
+}
+
+async function filaAprovarTodas() {
+  const r = await fetch('/api/fila/aprovar-todas', {method:'POST'}).then(x=>x.json());
+  await renderFila();
+  toast(`${r.count} vaga(s) aprovadas.`);
+}
+
+async function filaRejeitarTodas() {
+  const r = await fetch('/api/fila/rejeitar-todas', {method:'POST'}).then(x=>x.json());
+  await renderFila();
+  toast(`${r.count} vaga(s) recusadas.`);
 }
 
 // ─── RESTART ──────────────────────────────────────────────────────────────────
@@ -903,7 +1023,7 @@ function escHtml(s) {
 // ─── INIT ─────────────────────────────────────────────────────────────────────
 connectWS();
 (async () => {
-  await Promise.all([loadCurriculo(), loadBusca(), loadPerfil(), loadRespostas()]);
+  await Promise.all([loadCurriculo(), loadBusca(), loadPerfil(), loadRespostas(), renderFila()]);
 })();
 </script>
 </body>

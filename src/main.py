@@ -22,6 +22,7 @@ from src.utils import register_tab, unregister_tab, set_tab_context
 from src.browser import criar_contexto, fechar as fechar_browser
 from src.login import garantir_login
 from src import rastreamento
+from src import fila as fila_mod
 from src import busca as busca_mod
 from src.candidatura import candidatar_com_page
 
@@ -275,6 +276,37 @@ def main() -> None:
         pw, context, page = criar_contexto()
         garantir_login(page)
 
+        # ── Processa vagas aprovadas da fila primeiro ─────────────────────────
+        aprovadas = fila_mod.listar(status="aprovado")
+        if aprovadas:
+            logger.info(f"Processando {len(aprovadas)} vaga(s) aprovadas da fila...")
+            if WEB_MODE:
+                write_web_msg({"type": "log",
+                               "message": f"Processando {len(aprovadas)} vaga(s) aprovadas da fila...",
+                               "level": "info"})
+            tab_id_fila = uuid.uuid4().hex[:8]
+            resp_q_fila = register_tab(tab_id_fila)
+            set_tab_context(tab_id_fila, resp_q_fila)
+            for item in aprovadas:
+                if STOP_FLAG.exists():
+                    break
+                if candidatadas >= limite:
+                    break
+                status = candidatar_com_page(page, item, config, dry_run=dry_run)
+                resultados[status] = resultados.get(status, 0) + 1
+                if status == "enviada":
+                    fila_mod.marcar_processado(item["job_id"])
+                    candidatadas += 1
+                elif status == "dry_run":
+                    fila_mod.marcar_processado(item["job_id"])
+                    candidatadas += 1
+                if status not in ("pulada", "duplicada"):
+                    aguardar(config, extra=True)
+            unregister_tab(tab_id_fila)
+            if WEB_MODE:
+                write_web_msg({"type": "fila_atualizada", "contagem": fila_mod.contagem()})
+
+        # ── Busca normal ───────────────────────────────────────────────────────
         console.print("\n[bold]Buscando vagas...[/bold]")
         vagas = busca_mod.coletar_vagas(page, config)
 

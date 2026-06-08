@@ -81,6 +81,17 @@ _PADROES_EXCLUSIVA = (
 )
 
 
+# Tokens que devem aparecer no título para que a vaga seja processada automaticamente.
+# Se nenhum aparecer, a vaga vai para a fila de aprovação.
+_TOKENS_ESCOPO = {"cientista", "dados", "data", "scientist", "ciencia", "science", "ml", "analytics"}
+
+
+def _e_fora_dos_termos(titulo: str) -> bool:
+    """True se o título não contém nenhum token de domínio de dados/ciência."""
+    t = normalizar_texto(titulo)
+    return not any(tok in t for tok in _TOKENS_ESCOPO)
+
+
 def _e_vaga_exclusiva(titulo: str) -> str | None:
     """Retorna o padrão encontrado se a vaga for exclusiva para grupo específico, senão None."""
     t = normalizar_texto(titulo)
@@ -239,6 +250,7 @@ def coletar_vagas(page: Page, config: dict) -> list[dict]:
 
             sem_resultado = 0
             novos = 0
+            fora_dos_termos = 0
             for card in cards:
                 vaga = _extrair_card(card)
                 if not vaga or vaga["job_id"] in vagas:
@@ -246,14 +258,30 @@ def coletar_vagas(page: Page, config: dict) -> list[dict]:
                 # dedup por função+empresa (mesma vaga vinda de outra palavra-chave/id)
                 chave_te = normalizar_texto(vaga["empresa"]) + "||" + normalizar_texto(vaga["titulo"])
                 if chave_te in vistos_te:
-                    logger.debug(f"    ~ ignorada (mesma função/empresa já coletada): {vaga['titulo']} @ {vaga['empresa']}")
+                    logger.debug(f"    ~ ignorada (duplicata): {vaga['titulo']} @ {vaga['empresa']}")
                     continue
                 vistos_te.add(chave_te)
+
+                # Vaga fora dos termos de busca → fila de aprovação, não processa agora
+                if _e_fora_dos_termos(vaga["titulo"]):
+                    from . import fila as fila_mod
+                    from .utils import WEB_MODE, write_web_msg
+                    adicionada = fila_mod.adicionar(vaga, motivo="fora dos termos de busca")
+                    if adicionada:
+                        fora_dos_termos += 1
+                        logger.info(f"    ? [{vaga['job_id']}] Fila: {vaga['titulo']} @ {vaga['empresa']}")
+                        if WEB_MODE:
+                            write_web_msg({"type": "fila_atualizada",
+                                           "contagem": fila_mod.contagem()})
+                    continue
+
                 vagas[vaga["job_id"]] = vaga
                 novos += 1
                 logger.debug(f"    + [{vaga['job_id']}] {vaga['titulo']} @ {vaga['empresa']}")
 
-            logger.info(f"  Página {pagina + 1}: {novos} vagas novas (total acumulado: {len(vagas)})")
+            extra = f" | {fora_dos_termos} p/ fila" if fora_dos_termos else ""
+
+            logger.info(f"  Página {pagina + 1}: {novos} vagas novas (total: {len(vagas)}){extra}")
 
             # Se a página não trouxe nenhuma vaga nova, provavelmente acabaram os resultados
             if novos == 0:

@@ -149,6 +149,15 @@ def listar(limite: int = 20) -> list[dict]:
     ]
 
 
+def remover(job_id: str) -> bool:
+    """Remove um job_id do banco para permitir nova tentativa."""
+    with _db_lock:
+        conn = _get_conn()
+        n = conn.execute("DELETE FROM candidaturas WHERE job_id = ?", (job_id,)).rowcount
+        conn.commit()
+    return n > 0
+
+
 def fechar() -> None:
     global _conn
     if _conn:
