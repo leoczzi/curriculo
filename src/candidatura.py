@@ -626,6 +626,22 @@ def _preencher_passo_atual(page: Page, config: dict) -> None:
     digitar_lento = comportamento.get("digitar_devagar", True)
     delay_char = comportamento.get("delay_por_caractere", 0.05)
 
+    def _digitar_humano(inp, texto: str) -> None:
+        """Digita caractere a caractere com delays variáveis e micro-pausas — imita digitação humana."""
+        inp.click()
+        inp.fill("")
+        time.sleep(random.uniform(0.15, 0.4))  # pausa antes de começar a digitar
+        for char in texto:
+            # Delay variável: maiúsculas e especiais levam um pouco mais
+            base = delay_char
+            variacao = random.uniform(-base * 0.3, base * 0.8)
+            d = max(0.02, base + variacao)
+            inp.type(char, delay=int(d * 1000))
+            # Micro-pausa ocasional (simula pensar / erro e continuar)
+            if random.random() < 0.06:
+                time.sleep(random.uniform(0.15, 0.5))
+        time.sleep(random.uniform(0.1, 0.3))  # pausa após terminar o campo
+
     # Upload de currículo — só se ainda não houver currículo selecionado na conta.
     # O LinkedIn geralmente já traz um currículo pré-anexado (cards de seleção),
     # então evitamos re-subir o arquivo a cada vaga (geraria duplicatas).
@@ -673,19 +689,16 @@ def _preencher_passo_atual(page: Page, config: dict) -> None:
             tipo = inp.get_attribute("type") or "text"
             resposta = respostas.resolver(label, tipo=tipo)
             if resposta:
-                # Para campos numéricos: rejeita respostas não-numéricas antes de tentar preencher
+                # Para campos numéricos: rejeita respostas não-numéricas
                 if tipo == "number":
                     import re as _re
                     if not _re.match(r'^[\d.,\s]+$', str(resposta).strip()):
                         logger.warning(f"  Campo numérico '{label}' recebeu resposta não-numérica '{resposta}' — ignorando.")
                         continue
-                if digitar_lento:
-                    inp.click()
-                    inp.fill("")
-                    inp.type(resposta, delay=int(delay_char * 1000))
-                else:
-                    inp.fill(resposta)
-                # Dispara eventos de DOM para que a validação JS do LinkedIn reconheça o valor
+                # Pequena pausa antes de clicar no campo (humano lê antes de preencher)
+                time.sleep(random.uniform(0.3, 0.8))
+                _digitar_humano(inp, str(resposta))
+                # Dispara eventos de DOM para a validação JS do LinkedIn
                 try:
                     inp.evaluate("el => { el.dispatchEvent(new Event('input', {bubbles:true})); el.dispatchEvent(new Event('change', {bubbles:true})); el.dispatchEvent(new Event('blur', {bubbles:true})); }")
                 except Exception:
@@ -703,12 +716,11 @@ def _preencher_passo_atual(page: Page, config: dict) -> None:
             label = _obter_label(page, inp).lower()
             tel = respostas.telefone_formatado()
             if "codigo" in label or "country" in label or "pais" in label:
+                time.sleep(random.uniform(0.2, 0.5))
                 inp.fill(tel["codigo_pais"])
             elif tel["numero"] and not inp.input_value().strip():
-                if digitar_lento:
-                    inp.type(tel["numero"], delay=int(delay_char * 1000))
-                else:
-                    inp.fill(tel["numero"])
+                time.sleep(random.uniform(0.3, 0.7))
+                _digitar_humano(inp, tel["numero"])
         except Exception as e:
             logger.debug(f"Erro ao preencher telefone: {e}")
 
