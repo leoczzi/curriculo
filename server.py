@@ -1,0 +1,271 @@
+"""
+Servidor web de configurações — Bot de Currículo
+Acesse http://localhost:8000 após iniciar.
+"""
+import os
+import sys
+import time
+import shutil
+import threading
+import webbrowser
+import json
+import re
+import asyncio
+import subprocess
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Set
+
+import yaml
+import uvicorn
+from fastapi import FastAPI, File, UploadFile, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse
+
+BASE_DIR    = Path(__file__).parent
+CONFIG_PATH = BASE_DIR / "config" / "config.yaml"
+PERFIL_PATH = BASE_DIR / "config" / "perfil.yaml"
+RESP_PATH   = BASE_DIR / "config" / "respostas.yaml"
+CURRICULO   = BASE_DIR / "data"   / "curriculo.pdf"
+STATIC_DIR  = BASE_DIR / "static"
+
+# ── Estado global ─────────────────────────────────────────────────────────────
+_ws_clients: Set[WebSocket] = set()
+_bot_proc: subprocess.Popen | None = None
+_main_loop: asyncio.AbstractEventLoop | None = None
+_msg_queue: asyncio.Queue | None = None
+
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*[mKsABCDHJflu]")
+MSG_RE  = re.compile(r"__MSG__(.*?)__ENDMSG__", re.DOTALL)
+
+# ── Lifespan ──────────────────────────────────────────────────────────────────
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global _main_loop, _msg_queue
+    _main_loop = asyncio.get_event_loop()
+    _msg_queue = asyncio.Queue()
+    asyncio.create_task(_broadcast_worker())
+    # limpa flag de parada que possa ter sobrado de sessão anterior
+    (BASE_DIR / "data" / ".stop_flag").unlink(missing_ok=True)
+    yield
+
+
+app = FastAPI(title="Bot de Currículo", lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+async def _broadcast_worker():
+    while True:
+        msg = await _msg_queue.get()
+        for ws in list(_ws_clients):
+            try:
+                await ws.send_text(msg)
+            except Exception:
+                _ws_clients.discard(ws)
+
+
+def _enqueue(data: dict):
+    if _main_loop and _msg_queue:
+        _main_loop.call_soon_threadsafe(
+            _msg_queue.put_nowait,
+            json.dumps(data, ensure_ascii=False),
+        )
+
+# ── WebSocket ─────────────────────────────────────────────────────────────────
+
+@app.websocket("/ws")
+async def ws_endpoint(websocket: WebSocket):
+    await websocket.accept()
+    _ws_clients.add(websocket)
+    running = _bot_proc is not None and _bot_proc.poll() is None
+    await websocket.send_text(json.dumps({"type": "status", "running": running}))
+    try:
+        while True:
+            text = await websocket.receive_text()
+            # Repassa mensagem do frontend para o stdin do bot
+            if _bot_proc and _bot_proc.poll() is None and _bot_proc.stdin:
+                try:
+                    _bot_proc.stdin.write(text + "\n")
+                    _bot_proc.stdin.flush()
+                except Exception:
+                    pass
+    except WebSocketDisconnect:
+        _ws_clients.discard(websocket)
+
+# ── Bot ───────────────────────────────────────────────────────────────────────
+
+@app.post("/api/start")
+async def start_bot(request: Request):
+    global _bot_proc
+    if _bot_proc and _bot_proc.poll() is None:
+        return {"error": "Bot já está em execução"}
+
+    data = await request.json()
+    args = [sys.executable, str(BASE_DIR / "src" / "main.py")]
+    if data.get("dry_run"):
+        args.append("--dry-run")
+    if data.get("max"):
+        args.extend(["--max", str(int(data["max"]))])
+    if data.get("paralelo") and int(data.get("paralelo", 1)) > 1:
+        args.extend(["--paralelo", str(int(data["paralelo"]))])
+
+    env = os.environ.copy()
+    env["PYTHONUNBUFFERED"] = "1"
+    env["NO_COLOR"] = "1"
+    env["FORCE_COLOR"] = "0"
+    env["LINKEDIN_BOT_WEB"] = "1"
+
+    _bot_proc = subprocess.Popen(
+        args,
+        cwd=str(BASE_DIR),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+        env=env,
+    )
+
+    threading.Thread(target=_read_bot_output, daemon=True).start()
+    _enqueue({"type": "status", "running": True})
+    return {"ok": True}
+
+
+STOP_FLAG = BASE_DIR / "data" / ".stop_flag"
+
+
+@app.post("/api/stop")
+async def stop_bot_graceful():
+    """Sinaliza parada suave: bot termina a candidatura atual e para."""
+    STOP_FLAG.parent.mkdir(exist_ok=True)
+    STOP_FLAG.touch()
+    _enqueue({"type": "log", "message": "Parada solicitada — aguardando candidatura atual terminar...", "level": "warning"})
+    return {"ok": True}
+
+
+@app.post("/api/force-stop")
+async def force_stop_bot():
+    """Mata o processo imediatamente."""
+    global _bot_proc
+    STOP_FLAG.unlink(missing_ok=True)
+    if _bot_proc and _bot_proc.poll() is None:
+        _bot_proc.terminate()
+    _bot_proc = None
+    _enqueue({"type": "status", "running": False})
+    _enqueue({"type": "log", "message": "Bot interrompido à força.", "level": "warning"})
+    return {"ok": True}
+
+
+@app.get("/api/bot-status")
+async def bot_status():
+    return {"running": _bot_proc is not None and _bot_proc.poll() is None}
+
+
+def _read_bot_output():
+    global _bot_proc
+    proc = _bot_proc
+    try:
+        for raw in proc.stdout:
+            line = raw.rstrip("\n")
+            m = MSG_RE.search(line)
+            if m:
+                try:
+                    _enqueue(json.loads(m.group(1)))
+                except Exception:
+                    pass
+            else:
+                clean = ANSI_RE.sub("", line).strip()
+                if clean:
+                    level = "error" if "[ERROR]" in clean else "warning" if "[WARNING]" in clean else "info"
+                    _enqueue({"type": "log", "message": clean, "level": level})
+    except Exception:
+        pass
+    finally:
+        _enqueue({"type": "status", "running": False})
+
+# ── Config ────────────────────────────────────────────────────────────────────
+
+@app.get("/")
+async def root():
+    return FileResponse(str(STATIC_DIR / "index.html"))
+
+
+def _load(path: Path) -> dict:
+    if path.exists():
+        with open(path, encoding="utf-8") as f:
+            return yaml.safe_load(f) or {}
+    return {}
+
+
+def _save(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        yaml.dump(data, f, allow_unicode=True, default_flow_style=False, sort_keys=False)
+
+
+@app.get("/api/config")
+async def get_config():
+    return _load(CONFIG_PATH)
+
+
+@app.post("/api/config")
+async def post_config(request: Request):
+    _save(CONFIG_PATH, await request.json())
+    return {"ok": True}
+
+
+@app.get("/api/perfil")
+async def get_perfil():
+    return _load(PERFIL_PATH)
+
+
+@app.post("/api/perfil")
+async def post_perfil(request: Request):
+    _save(PERFIL_PATH, await request.json())
+    return {"ok": True}
+
+
+@app.get("/api/respostas")
+async def get_respostas():
+    return _load(RESP_PATH)
+
+
+@app.post("/api/respostas")
+async def post_respostas(request: Request):
+    _save(RESP_PATH, await request.json())
+    return {"ok": True}
+
+
+@app.get("/api/curriculo-status")
+async def curriculo_status():
+    exists = CURRICULO.exists()
+    return {"exists": exists, "size": CURRICULO.stat().st_size if exists else 0}
+
+
+@app.post("/api/upload-curriculo")
+async def upload_curriculo(file: UploadFile = File(...)):
+    if not (file.filename or "").lower().endswith(".pdf"):
+        raise HTTPException(400, "Apenas arquivos PDF são aceitos")
+    CURRICULO.parent.mkdir(parents=True, exist_ok=True)
+    with open(CURRICULO, "wb") as buf:
+        shutil.copyfileobj(file.file, buf)
+    return {"ok": True, "size": CURRICULO.stat().st_size}
+
+
+@app.post("/api/restart")
+async def restart_server():
+    def _do():
+        time.sleep(0.6)
+        os._exit(42)
+    threading.Thread(target=_do, daemon=True).start()
+    return {"status": "restarting"}
+
+# ── Entry point ───────────────────────────────────────────────────────────────
+
+if __name__ == "__main__":
+    def _open():
+        time.sleep(1.8)
+        webbrowser.open("http://localhost:8000")
+    threading.Thread(target=_open, daemon=True).start()
+    uvicorn.run("server:app", host="127.0.0.1", port=8000, log_level="warning")

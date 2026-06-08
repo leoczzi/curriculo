@@ -1,0 +1,231 @@
+import time
+import re
+import logging
+from pathlib import Path
+from urllib.parse import urlencode
+from playwright.sync_api import Page
+
+from .utils import normalizar_texto
+
+logger = logging.getLogger("bot_curriculo")
+
+BASE_DIR = Path(__file__).parent.parent
+LOGS_DIR = BASE_DIR / "logs"
+
+# Parâmetros de data de publicação para a URL do LinkedIn
+DATA_MAP = {
+    "24h": "r86400",
+    "semana": "r604800",
+    "mes": "r2592000",
+    "": "",
+}
+
+# Seletor do container de cada vaga (confirmado via diagnóstico em 2026-06)
+SEL_CARD = "li.scaffold-layout__list-item"
+SEL_TITULO = "a.job-card-container__link, a.job-card-list__title--link"
+SEL_EMPRESA = ".artdeco-entity-lockup__subtitle, .job-card-container__primary-description"
+
+
+def _montar_url(keyword: str, config: dict, pagina: int = 0) -> str:
+    busca = config.get("busca", {})
+    params = {
+        "keywords": keyword,
+        "f_AL": "true",  # Candidatura simplificada / Easy Apply
+        "start": str(pagina * 25),
+    }
+    localizacao = busca.get("localizacao", "Brasil")
+    if localizacao:
+        params["location"] = localizacao
+
+    data_pub = DATA_MAP.get(busca.get("data_publicacao", "semana"), "r604800")
+    if data_pub:
+        params["f_TPR"] = data_pub
+
+    if busca.get("apenas_remoto"):
+        params["f_WT"] = "2"
+
+    return "https://www.linkedin.com/jobs/search/?" + urlencode(params)
+
+
+def _extrair_job_id(url: str) -> str | None:
+    m = re.search(r"(?:jobs/view/|currentJobId=)(\d+)", url)
+    return m.group(1) if m else None
+
+
+def _dump_diagnostico(page: Page, nome: str) -> None:
+    """Salva screenshot + HTML para análise posterior quando algo der errado."""
+    try:
+        LOGS_DIR.mkdir(exist_ok=True)
+        png = LOGS_DIR / f"{nome}.png"
+        html = LOGS_DIR / f"{nome}.html"
+        page.screenshot(path=str(png))
+        html.write_text(page.content(), encoding="utf-8")
+        logger.info(f"Diagnóstico salvo: {png.name} e {html.name}")
+    except Exception as e:
+        logger.debug(f"Falha ao salvar diagnóstico: {e}")
+
+
+def _scroll_lista(page: Page) -> None:
+    """Faz scroll na lista de resultados para forçar o carregamento lazy dos cards."""
+    try:
+        for _ in range(8):
+            page.mouse.wheel(0, 1000)
+            time.sleep(0.5)
+        page.mouse.wheel(0, -6000)
+        time.sleep(0.6)
+    except Exception as e:
+        logger.debug(f"Erro no scroll: {e}")
+
+
+def _extrair_card(card) -> dict | None:
+    """Extrai job_id, título e empresa de um card. Retorna None se não tiver job_id."""
+    try:
+        # job_id: o <li> tem data-occludable-job-id (disponível mesmo sem render);
+        # o card interno tem data-job-id quando renderizado.
+        job_id = (
+            card.get_attribute("data-occludable-job-id")
+            or card.get_attribute("data-job-id")
+        )
+        if not job_id:
+            inner = card.query_selector("[data-job-id]")
+            if inner:
+                job_id = inner.get_attribute("data-job-id")
+        if not job_id:
+            link = card.query_selector("a[href*='/jobs/view/']")
+            if link:
+                job_id = _extrair_job_id(link.get_attribute("href") or "")
+        if not job_id:
+            return None
+
+        # Título: prioriza aria-label (limpo), senão primeira linha do texto
+        titulo = "Sem título"
+        tit_el = card.query_selector(SEL_TITULO)
+        if tit_el:
+            titulo = (
+                tit_el.get_attribute("aria-label")
+                or tit_el.inner_text().strip().split("\n")[0]
+                or "Sem título"
+            ).strip()
+
+        empresa = "Empresa desconhecida"
+        emp_el = card.query_selector(SEL_EMPRESA)
+        if emp_el:
+            empresa = (emp_el.inner_text().strip().split("\n")[0]) or empresa
+
+        return {
+            "job_id": job_id,
+            "titulo": titulo,
+            "empresa": empresa,
+            "url": f"https://www.linkedin.com/jobs/view/{job_id}/",
+        }
+    except Exception as e:
+        logger.debug(f"Erro ao extrair card: {e}")
+        return None
+
+
+def coletar_vagas(page: Page, config: dict) -> list[dict]:
+    """
+    Percorre todas as palavras-chave configuradas e coleta vagas de Easy Apply.
+    Retorna lista de dicts com job_id, titulo, empresa, url (deduplicadas por job_id).
+    """
+    busca = config.get("busca", {})
+    palavras = busca.get("palavras_chave", [])
+    vagas: dict[str, dict] = {}
+    vistos_te: set[str] = set()  # chaves "empresa||titulo" já coletadas (dedup mesma função)
+
+    # Para não varrer dezenas de páginas antes de candidatar, paramos a coleta
+    # assim que tivermos vagas suficientes (folga de 3x sobre o limite de envio).
+    max_exec = (config.get("candidatura", {}).get("max_por_execucao") or 10)
+    limite_coleta = max(max_exec * 3, 30)
+
+    for kw_idx, keyword in enumerate(palavras):
+        if len(vagas) >= limite_coleta:
+            logger.info(f"Limite de coleta ({limite_coleta}) atingido — parando busca.")
+            break
+        logger.info(f"Buscando vagas: '{keyword}'")
+        pagina = 0
+        sem_resultado = 0
+
+        while sem_resultado < 2 and pagina < 40 and len(vagas) < limite_coleta:
+            url = _montar_url(keyword, config, pagina)
+            logger.info(f"  Carregando página {pagina + 1}: {url}")
+
+            # goto com 1 retry (o LinkedIn às vezes aborta a 1ª navegação)
+            carregou = False
+            for tentativa in range(2):
+                try:
+                    page.goto(url, timeout=30000, wait_until="domcontentloaded")
+                    carregou = True
+                    break
+                except Exception as e:
+                    logger.warning(f"  Tentativa {tentativa + 1} falhou ao carregar: {e}")
+                    time.sleep(2)
+            if not carregou:
+                logger.warning(f"  Desistindo da página {pagina + 1} após 2 tentativas.")
+                break
+
+            time.sleep(2.5)
+
+            # Detecta redirecionamento para login/authwall
+            if "login" in page.url or "authwall" in page.url:
+                logger.error("Sessão expirou (redirecionado para login). Refaça o login.")
+                _dump_diagnostico(page, f"erro_login_{kw_idx}")
+                return list(vagas.values())
+
+            # Aguarda os cards aparecerem
+            try:
+                page.wait_for_selector(SEL_CARD, timeout=12000)
+            except Exception:
+                logger.info(f"  Nenhum card ({SEL_CARD}) na página {pagina + 1}.")
+                if pagina == 0:
+                    _dump_diagnostico(page, f"sem_cards_{kw_idx}_{keyword[:15].replace(' ', '_')}")
+                sem_resultado += 1
+                pagina += 1
+                continue
+
+            _scroll_lista(page)
+
+            cards = page.query_selector_all(SEL_CARD)
+            logger.info(f"  {len(cards)} cards encontrados no DOM.")
+
+            if not cards:
+                sem_resultado += 1
+                pagina += 1
+                continue
+
+            sem_resultado = 0
+            novos = 0
+            for card in cards:
+                vaga = _extrair_card(card)
+                if not vaga or vaga["job_id"] in vagas:
+                    continue
+                # dedup por função+empresa (mesma vaga vinda de outra palavra-chave/id)
+                chave_te = normalizar_texto(vaga["empresa"]) + "||" + normalizar_texto(vaga["titulo"])
+                if chave_te in vistos_te:
+                    logger.debug(f"    ~ ignorada (mesma função/empresa já coletada): {vaga['titulo']} @ {vaga['empresa']}")
+                    continue
+                vistos_te.add(chave_te)
+                vagas[vaga["job_id"]] = vaga
+                novos += 1
+                logger.debug(f"    + [{vaga['job_id']}] {vaga['titulo']} @ {vaga['empresa']}")
+
+            logger.info(f"  Página {pagina + 1}: {novos} vagas novas (total acumulado: {len(vagas)})")
+
+            # Se a página não trouxe nenhuma vaga nova, provavelmente acabaram os resultados
+            if novos == 0:
+                sem_resultado += 1
+
+            pagina += 1
+            time.sleep(1.5)
+
+        # Pausa entre palavras-chave para não parecer robô
+        if kw_idx < len(palavras) - 1:
+            time.sleep(3)
+
+    logger.info(f"Total de vagas encontradas (deduplicadas): {len(vagas)}")
+    if not vagas:
+        logger.warning(
+            "Nenhuma vaga coletada. Verifique os screenshots em logs/ "
+            "(sem_cards_*.png) para diagnosticar."
+        )
+    return list(vagas.values())

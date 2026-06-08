@@ -1,0 +1,118 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Commands
+
+```bash
+# Run the web server (main entry point for the user)
+python server.py
+
+# Run the bot directly via CLI
+python src/main.py
+python src/main.py --dry-run          # fill forms, never submit
+python src/main.py --max 5            # limit to 5 applications
+python src/main.py --keywords "Senior Data Scientist"  # single keyword
+
+# Tests (run from D:\sistema_envio_curriculo)
+python teste_matcher.py               # Q&A fuzzy matching (8 cases)
+python teste_duplicata.py             # duplicate prevention (8 cases)
+python teste_select_offline.py        # <select> field handling (offline)
+python teste_candidatura.py           # end-to-end dry-run on a real job
+python teste_pos_envio.py             # post-submit dialog detection
+
+# LinkedIn DOM inspection (requires logged-in session)
+python diagnostico.py                 # inspect job search card selectors
+python diagnostico4.py                # find any element via JS text search
+python diagnostico5.py                # open Easy Apply modal, dump structure
+
+# Utilities
+python analisar_base.py               # find similar Q&A pairs + type issues in respostas.yaml
+python analisar_base.py 90            # custom threshold
+python migrar_base.py --dry-run       # preview canonical key migration (diff only)
+python migrar_base.py --backup        # migrate respostas.yaml to canonical keys + backup
+python gerar_icone.py                 # regenerate icon.ico + icon.png in static/
+```
+
+## Architecture
+
+Two independent processes communicate via **subprocess IPC**:
+
+```
+server.py (FastAPI :8000)                src/main.py (Playwright bot)
+  │                                            │
+  │── launches subprocess ──────────────────►  │ env: LINKEDIN_BOT_WEB=1
+  │◄─ stdout: __MSG__{json}__ENDMSG__ ────────  │ (structured events)
+  │── stdin: {json}\n ──────────────────────►  │ (user responses to intervention popups)
+  │◄─ WebSocket ──────── browser (index.html)  │
+```
+
+`WEB_MODE = os.environ.get("LINKEDIN_BOT_WEB") == "1"` switches all user I/O in `src/` from `input()`/`print()` to `write_web_msg()`/`read_web_response()` (defined in `src/utils.py`). The web server intercepts `__MSG__...__ENDMSG__` lines on stdout; everything else is forwarded as a log message.
+
+**Server restart:** `run.bat` loops the server process and restarts when it exits with code 42. The `/api/restart` endpoint triggers `os._exit(42)` after 0.6 s.
+
+**Graceful stop:** `POST /api/stop` creates `data/.stop_flag`. The bot's main loop checks for this file before starting each new application and breaks if found. `POST /api/force-stop` kills the subprocess immediately.
+
+## Module Responsibilities
+
+| Module | Responsibility |
+|--------|---------------|
+| `src/busca.py` | Multi-keyword job search with pagination; lazy-scroll to load cards; dedup by `job_id` and `empresa\|\|titulo` key |
+| `src/candidatura.py` | Modal navigation; field detection + filling; duplicate checks; auto-submit; post-submit finalization |
+| `src/respostas.py` | Answer resolution: exact match → fuzzy match (via `matcher`) → ask user → save |
+| `src/matcher.py` | Fuzzy Q&A engine: infers expected type (booleano/numerico/escolha/texto), scores candidates with bilingual synonyms, gates by type compatibility |
+| `src/rastreamento.py` | SQLite (`data/aplicadas.db`): exact job_id + similarity-based repost detection with seniority guard |
+| `src/utils.py` | Logging, random delays, text normalization, `WEB_MODE` flag, web IPC helpers |
+
+## LinkedIn Selectors (verified June 2026)
+
+LinkedIn migrated to obfuscated CSS classes — **never use class selectors**. Use semantic attributes only.
+
+```python
+# Job search cards (busca.py)
+SEL_CARD = "li.scaffold-layout__list-item"
+# job_id attr: data-occludable-job-id (always present, even lazy-loaded)
+
+# Easy Apply button — it's an <a>, not a <button>, in the new UI
+SEL_BTN_CANDIDATURA = "a[aria-label*='andidatura simplificada'], button.jobs-apply-button"
+SEL_MODAL = "div.jobs-easy-apply-modal, div[role='dialog']"
+SEL_BTN_ENVIAR = "button[aria-label='Enviar candidatura'], button[aria-label='Submit application']"
+```
+
+When selectors break: run `python diagnostico4.py` to find the real element via JS text search, then update the constants at the top of the relevant module. Screenshots and HTML snapshots are auto-saved to `logs/` on any failure.
+
+## Key Invariants
+
+**Submission mode is fully automatic** — the bot fills forms and clicks "Enviar candidatura" without waiting for user confirmation. The only interruption is the intervention popup when a screening question has no mapped answer. Mode is set in `config.yaml > candidatura > modo: automatico`. The `dry_run` mode still exists for testing.
+
+**Duplicate prevention** (3 layers in `candidatar_com_page`):
+1. `rastreamento.ja_aplicou(job_id)` — exact DB lookup, skips opening the page
+2. `_ja_candidatado(page)` — reads native LinkedIn marker after page load ("Candidatura enviada") — **primary**, zero false positives. Uses `MARCADORES_JA_CANDIDATADO` (PT + EN phrases).
+3. `rastreamento.ja_aplicou_semelhante(titulo, empresa)` — fuzzy repost detection (`token_set_ratio` ≥ 88 on title, ≥ 90 on company) with seniority guard (junior ≠ senior). Only matches `status = 'enviada'` rows. Disable via `config.yaml > anti_duplicata > por_similaridade_titulo: false`.
+
+**Canonical key storage** — `config/respostas.yaml` stores questions in a **language-neutral canonical form**: `canonicalizar()` in `src/matcher.py` normalizes + applies SINONIMOS (EN→PT) + removes `STOPWORDS_CANONICAL` + deduplicates + sorts tokens. Result: "Are you authorized to work in Brazil?" and "Você tem autorização para trabalhar no Brasil?" both store/lookup under `"autorizacao brasil trabalhar"` (O(1) exact match, no fuzzy needed). Uses `STOPWORDS_CANONICAL` — a separate, more conservative set than `STOPWORDS` (which is for `_nucleo()` fuzzy matching) — to preserve domain words like "anos", "experiencia", "nivel" in keys. The `resolver()` in `src/respostas.py` uses 3 layers: canonical → legacy normalized → fuzzy fallback. To migrate an existing `respostas.yaml` to canonical form, run `python migrar_base.py --backup`.
+
+**Type gate in `src/matcher.py`:** a question inferred as `booleano` (e.g. "Are you comfortable...") will never receive a `numerico` answer (e.g. "8") from the base, even at high similarity. This is the core safety rule of the Q&A system.
+
+**Select placeholders** — the LinkedIn dropdown placeholder `value` is `"Selecionar opção"` (not empty). Detection: `_e_placeholder()` normalizes and checks against `PLACEHOLDERS_DROPDOWN` (PT + EN). Options are extracted *without* the placeholder before being passed to the resolver.
+
+**Curriculum upload** — only uploads if the modal has no pre-existing curriculum card. Checked via DOM markers before the file input is touched.
+
+**Post-submit finalization** — after `btn_enviar.click()`, `_finalizar_pos_envio()` clicks the confirmation dialog ("Sim"/"Concluído"/"Done"), closes modals, and verifies the native "Candidatura enviada" marker. Screenshot saved as `logs/pos_envio_<job_id>.png`.
+
+## Configuration Files
+
+- `config/config.yaml` — search filters, rate limits, delays, matching threshold, anti-duplicata toggle. Key sections: `busca`, `candidatura` (mode: `automatico` or `dry_run`), `comportamento`, `matching` (threshold: 80), `anti_duplicata`
+- `config/perfil.yaml` — user personal data (name, email, phone, city)
+- `config/respostas.yaml` — Q&A knowledge base; grows automatically as user answers new questions; re-serialized via `yaml.dump` on every new entry (not appended)
+
+The web UI at `http://localhost:8000` edits all three files via REST (`/api/config`, `/api/perfil`, `/api/respostas`).
+
+## Adding New Q&A Match Patterns
+
+To extend `src/matcher.py`:
+- `SINONIMOS` — add EN↔PT token mappings for canonicalization before scoring
+- `PADROES_BOOLEANO` / `PADROES_NUMERICO` — add phrase patterns for type inference
+- `STOPWORDS` — add generic words that dilute the "core" comparison (e.g. "conhecimento", "nivel")
+
+After any change, run `python teste_matcher.py` to verify all 8 existing cases still pass.

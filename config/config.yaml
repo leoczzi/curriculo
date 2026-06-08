@@ -1,0 +1,35 @@
+busca:
+  palavras_chave:
+  - Cientista de Dados Sênior
+  - Senior Data Scientist
+  - Specialist Data Scientist
+  - Especialista em Ciência de Dados
+  localizacao: Brasil
+  data_publicacao: semana
+  apenas_remoto: true
+  nivel_senioridade: ''
+candidatura:
+  max_por_execucao: 10
+  max_por_dia: 20
+  modo: automatico
+  # Número de abas simultâneas. 1 = sequencial (padrão).
+  # Quando uma aba fica aguardando sua resposta, novas abas headless continuam enviando.
+  max_paralelo: 1
+comportamento:
+  atraso_min: 1.5
+  atraso_max: 4
+  pausa_entre_vagas_min: 5
+  pausa_entre_vagas_max: 15
+  digitar_devagar: true
+  delay_por_caractere: 0.05
+
+matching:
+  # Similaridade mínima (0-100) para reusar uma resposta da base.
+  # Acima disso E com tipo compatível (numérico/sim-não/escolha) => usa a resposta.
+  threshold: 80
+
+anti_duplicata:
+  # O sinal nativo do LinkedIn ("Candidatura enviada") é sempre usado.
+  # Esta opção adiciona um reforço: pular vaga com título muito parecido na MESMA
+  # empresa já candidatada com outro id (reposts). Desligue se notar falsos positivos.
+  por_similaridade_titulo: true

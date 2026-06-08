@@ -1,0 +1,743 @@
+import time
+import logging
+import random
+from pathlib import Path
+from playwright.sync_api import Page
+from rich.console import Console
+from rich.panel import Panel
+
+from . import rastreamento, respostas
+from .utils import aguardar, digitar_devagar, normalizar_texto, WEB_MODE, write_web_msg, read_web_response, atualizar_job_contexto
+
+BASE_DIR = Path(__file__).parent.parent
+CURRICULO_PATH = BASE_DIR / "data" / "curriculo.pdf"
+
+logger = logging.getLogger("bot_curriculo")
+console = Console()
+
+# Seletores do LinkedIn PT-BR (confirmados via diagnóstico em 2026-06)
+# IMPORTANTE: na UI nova o botão de candidatura é um <a>, não <button>,
+# com aria-label "Usar a candidatura simplificada para esta vaga".
+SEL_BTN_CANDIDATURA = (
+    "a[aria-label*='andidatura simplificada'], "
+    "button[aria-label*='andidatura simplificada'], "
+    "a[aria-label*='asy Apply'], "
+    "button[aria-label*='asy Apply'], "
+    "button.jobs-apply-button"
+)
+SEL_MODAL = "div.jobs-easy-apply-modal, div[role='dialog']"
+SEL_BTN_AVANCAR = (
+    "button[aria-label='Continuar para a próxima etapa'], "
+    "button[aria-label='Continue to next step'], "
+    "footer button.artdeco-button--primary"
+)
+SEL_BTN_REVISAR = (
+    "button[aria-label='Revisar sua candidatura'], "
+    "button[aria-label='Review your application']"
+)
+SEL_BTN_ENVIAR = (
+    "button[aria-label='Enviar candidatura'], "
+    "button[aria-label='Submit application']"
+)
+SEL_BTN_FECHAR = "button[aria-label='Fechar'], button[aria-label='Dismiss']"
+
+# Textos ESPECÍFICOS que o LinkedIn mostra quando você JÁ se candidatou (PT e EN).
+# Frases de alta especificidade — não aparecem em descrições normais de vaga.
+MARCADORES_JA_CANDIDATADO = (
+    "candidatura enviada", "candidatou se", "voce se candidatou",
+    "ja se candidatou", "application submitted", "you have applied",
+    "you ve applied",
+)
+
+# Textos de placeholder de dropdowns (PT e EN) que NÃO contam como resposta.
+PLACEHOLDERS_DROPDOWN = {
+    "selecionar opcao", "selecione uma opcao", "selecione", "selecione uma",
+    "select an option", "select", "choose an option", "escolha uma opcao",
+}
+
+
+class VagaNaoEasyApply(Exception):
+    pass
+
+
+class ErroPreenchimento(Exception):
+    pass
+
+
+def _dump_erro(page: Page, nome: str) -> None:
+    """Salva screenshot + HTML para diagnóstico quando algo falha."""
+    try:
+        png = BASE_DIR / "logs" / f"{nome}.png"
+        page.screenshot(path=str(png))
+        logger.info(f"  Screenshot de diagnóstico salvo: logs/{png.name}")
+    except Exception as e:
+        logger.debug(f"Falha ao salvar screenshot: {e}")
+
+
+def _ja_candidatado(page: Page) -> bool:
+    """
+    Lê o sinal NATIVO do LinkedIn: a página da vaga mostra "Candidatura enviada"
+    / "Candidatou-se" quando você já se candidatou. É a checagem mais confiável.
+    Restringe a busca ao topo da vaga para evitar falso positivo na descrição.
+    """
+    try:
+        # tenta a área de ação no topo (onde fica o botão / status); senão, <main>
+        alvo = (page.query_selector(".jobs-s-apply, .jobs-apply-button--top-card, "
+                                    ".job-details-jobs-unified-top-card__container--two-pane")
+                or page.query_selector("main")
+                or page)
+        texto = normalizar_texto(alvo.inner_text() or "")
+        return any(m in texto for m in MARCADORES_JA_CANDIDATADO)
+    except Exception:
+        return False
+
+
+def _texto_limpo(texto: str) -> str:
+    """Remove duplicação 'X X' que o LinkedIn gera (span visível + visually-hidden)."""
+    t = (texto or "").strip()
+    linhas = [l.strip() for l in t.split("\n") if l.strip()]
+    if linhas:
+        t = linhas[0]
+    # "E-mail E-mail" -> "E-mail"
+    metade = len(t) // 2
+    if len(t) % 2 == 1 and t[metade] == " ":
+        a, b = t[:metade].strip(), t[metade + 1:].strip()
+        if a and a == b:
+            return a
+    return t
+
+
+def _e_placeholder(texto: str) -> bool:
+    return normalizar_texto(texto) in PLACEHOLDERS_DROPDOWN
+
+
+def _opcoes_de_select(sel_el) -> list[str]:
+    """Texto de cada <option>, excluindo placeholders e vazios."""
+    out = []
+    for op in sel_el.query_selector_all("option"):
+        t = _texto_limpo(op.inner_text())
+        if t and not _e_placeholder(t):
+            out.append(t)
+    return out
+
+
+def _selecionar_opcao(sel_el, resposta: str, opcoes: list[str]) -> bool:
+    """Seleciona a opção de um <select> que melhor corresponde à resposta (texto)."""
+    # 1) tenta por label exato
+    try:
+        sel_el.select_option(label=resposta)
+        return True
+    except Exception:
+        pass
+    # 2) compara texto normalizado
+    alvo = normalizar_texto(resposta)
+    for o in opcoes:
+        if normalizar_texto(o) == alvo:
+            try:
+                sel_el.select_option(label=o)
+                return True
+            except Exception:
+                pass
+    # 3) match parcial (a resposta está contida na opção ou vice-versa)
+    for o in opcoes:
+        no = normalizar_texto(o)
+        if alvo and (alvo in no or no in alvo):
+            try:
+                sel_el.select_option(label=o)
+                return True
+            except Exception:
+                pass
+    return False
+
+
+def _dump_modal_passo(modal) -> None:
+    """Salva o HTML do passo atual do modal para diagnóstico de campos."""
+    try:
+        (BASE_DIR / "logs" / "modal_passo.html").write_text(
+            modal.evaluate("el => el.outerHTML"), encoding="utf-8"
+        )
+    except Exception:
+        pass
+
+
+def _ler_listbox(page: Page, controls_id: str | None) -> list[str]:
+    """Lê os textos das opções de um listbox (role='listbox')."""
+    try:
+        lb = None
+        if controls_id:
+            lb = page.query_selector(f'[id="{controls_id}"]')
+        if not lb:
+            lb = page.query_selector("[role='listbox']")
+        if not lb:
+            return []
+        out, seen = [], set()
+        for op in lb.query_selector_all("[role='option'], li, .basic-typeahead__selectable"):
+            t = _texto_limpo(op.inner_text())
+            if t and not _e_placeholder(t) and t not in seen:
+                seen.add(t)
+                out.append(t)
+        return out
+    except Exception:
+        return []
+
+
+def _opcoes_de_combobox(page: Page, inp) -> list[str]:
+    """Se o input for um combobox/autocomplete, retorna as opções do seu listbox."""
+    try:
+        role = (inp.get_attribute("role") or "").lower()
+        haspopup = (inp.get_attribute("aria-haspopup") or "").lower()
+        autocomplete = (inp.get_attribute("aria-autocomplete") or "").lower()
+        controls = inp.get_attribute("aria-controls") or inp.get_attribute("aria-owns")
+        is_combo = (
+            role == "combobox"
+            or haspopup in ("listbox", "menu", "true")
+            or autocomplete in ("list", "both")
+        )
+        if not is_combo:
+            return []
+        opts = _ler_listbox(page, controls)
+        if opts:
+            return opts
+        # abre o combobox e tenta de novo
+        inp.click()
+        time.sleep(0.6)
+        opts = _ler_listbox(page, controls)
+        try:
+            page.keyboard.press("Escape")
+        except Exception:
+            pass
+        return opts
+    except Exception:
+        return []
+
+
+def _preencher_combobox(page: Page, inp, resposta: str, opcoes: list[str],
+                        digitar_lento: bool, delay_char: float) -> bool:
+    """Abre o combobox, filtra pela resposta e clica na opção correspondente."""
+    try:
+        inp.click()
+        time.sleep(0.4)
+        try:
+            inp.fill("")
+            inp.type(resposta[:25], delay=int(delay_char * 1000) if digitar_lento else 0)
+        except Exception:
+            pass
+        time.sleep(0.7)
+        alvo = normalizar_texto(resposta)
+        for op in page.query_selector_all("[role='option'], .basic-typeahead__selectable"):
+            t = normalizar_texto(_texto_limpo(op.inner_text()))
+            if t and (t == alvo or alvo in t or t in alvo):
+                op.click()
+                return True
+        # fallback: primeira opção da lista
+        try:
+            page.keyboard.press("ArrowDown")
+            time.sleep(0.2)
+            page.keyboard.press("Enter")
+        except Exception:
+            pass
+        return True
+    except Exception:
+        return False
+
+
+def candidatar(vaga: dict, config: dict, dry_run: bool = False) -> str:
+    """
+    Retorna: 'enviada', 'pulada', 'dry_run', 'erro'
+    """
+    job_id = vaga["job_id"]
+    titulo = vaga["titulo"]
+    empresa = vaga["empresa"]
+
+    if rastreamento.ja_aplicou(job_id):
+        logger.info(f"Pulando (já aplicada): {titulo} @ {empresa}")
+        return "pulada"
+
+    logger.info(f"Candidatando: {titulo} @ {empresa} — {vaga['url']}")
+
+    # Precisamos que a page seja passada — virá do main
+    raise NotImplementedError(
+        "Use candidatar_com_page() ao invés de candidatar() diretamente."
+    )
+
+
+def candidatar_com_page(page: Page, vaga: dict, config: dict, dry_run: bool = False) -> str:
+    """
+    Faz a candidatura completa para uma vaga com a page do Playwright.
+    Retorna: 'enviada', 'pulada', 'dry_run', 'erro'
+    """
+    job_id = vaga["job_id"]
+    titulo = vaga["titulo"]
+    empresa = vaga["empresa"]
+
+    # 1) Mesma vaga (mesmo job_id) já registrada
+    if rastreamento.ja_aplicou(job_id):
+        logger.info(f"Pulando (mesmo job_id já registrado): {titulo} @ {empresa}")
+        return "pulada"
+
+    # 2) (Opcional) Mesma função na mesma empresa já ENVIADA com outro job_id (repost).
+    #    O sinal nativo do LinkedIn (passo 3, abaixo) é o principal; este é um reforço
+    #    para reposts que o LinkedIn não marca. Configurável em config.yaml.
+    if config.get("anti_duplicata", {}).get("por_similaridade_titulo", True):
+        dup = rastreamento.ja_aplicou_semelhante(titulo, empresa)
+        if dup:
+            logger.info(
+                f"Pulando (DUPLICATA por similaridade — já enviei para '{dup['titulo']}' @ "
+                f"{dup['empresa']} em {dup['data']}, título {dup['score_titulo']}%): {titulo} @ {empresa}"
+            )
+            rastreamento.registrar(job_id, titulo, empresa, "duplicada")
+            return "duplicada"
+
+    logger.info(f"Candidatando: {titulo} @ {empresa}")
+    # informa às mensagens de intervenção qual vaga está em andamento nesta thread
+    atualizar_job_contexto(titulo, empresa)
+
+    try:
+        page.goto(vaga["url"], timeout=30000, wait_until="domcontentloaded")
+        logger.info("  Página da vaga carregada, aguardando botão de candidatura...")
+        time.sleep(4)  # a UI nova demora a renderizar o botão
+
+        # 3) Sinal NATIVO do LinkedIn: a própria página diz se você já se candidatou.
+        if _ja_candidatado(page):
+            logger.info(f"Pulando (LinkedIn marca como JÁ CANDIDATADO): {titulo} @ {empresa}")
+            rastreamento.registrar(job_id, titulo, empresa, "duplicada")
+            return "duplicada"
+
+        # Localiza e clica no botão de candidatura simplificada (<a> na UI nova)
+        try:
+            btn = page.wait_for_selector(SEL_BTN_CANDIDATURA, timeout=10000)
+            if not btn:
+                raise VagaNaoEasyApply("Botão de candidatura simplificada não encontrado")
+            logger.info("  Botão de candidatura encontrado — clicando.")
+            btn.click()
+            aguardar(config)
+        except VagaNaoEasyApply:
+            raise
+        except Exception:
+            _dump_erro(page, f"sem_botao_{job_id}")
+            raise VagaNaoEasyApply("Esta vaga não tem Candidatura Simplificada acessível")
+
+        # Aguarda o modal abrir
+        try:
+            page.wait_for_selector(SEL_MODAL, timeout=10000)
+            logger.info("  Modal de candidatura aberto.")
+        except Exception:
+            _dump_erro(page, f"sem_modal_{job_id}")
+            raise ErroPreenchimento("Modal de candidatura não abriu")
+
+        # Percorre os passos do formulário
+        passos_completados = 0
+        max_passos = 15
+
+        while passos_completados < max_passos:
+            aguardar(config)
+            _preencher_passo_atual(page, config)
+            aguardar(config)
+
+            # Verifica qual botão está disponível
+            btn_enviar = page.query_selector(SEL_BTN_ENVIAR)
+            btn_revisar = page.query_selector(SEL_BTN_REVISAR)
+            btn_avancar = _encontrar_btn_avancar(page)
+
+            if btn_enviar:
+                # Chegou no passo final
+                if dry_run:
+                    logger.info(f"[DRY-RUN] Preenchimento concluído — NÃO enviado.")
+                    _fechar_modal(page)
+                    rastreamento.registrar(job_id, titulo, empresa, "dry_run")
+                    return "dry_run"
+                else:
+                    status = _enviar_automatico(page, vaga, config)
+                    rastreamento.registrar(job_id, titulo, empresa, status)
+                    return status
+
+            elif btn_revisar:
+                btn_revisar.click()
+                passos_completados += 1
+
+            elif btn_avancar:
+                btn_avancar.click()
+                passos_completados += 1
+
+            else:
+                logger.warning("Nenhum botão de navegação encontrado no modal")
+                break
+
+        logger.warning(f"Atingiu limite de passos sem concluir: {titulo}")
+        _fechar_modal(page)
+        rastreamento.registrar(job_id, titulo, empresa, "erro")
+        return "erro"
+
+    except VagaNaoEasyApply as e:
+        logger.info(f"Pulando (não é Easy Apply): {e}")
+        rastreamento.registrar(job_id, titulo, empresa, "pulada")
+        return "pulada"
+
+    except ErroPreenchimento as e:
+        logger.error(f"Erro de preenchimento em {titulo}: {e}")
+        _fechar_modal(page)
+        rastreamento.registrar(job_id, titulo, empresa, "erro")
+        return "erro"
+
+    except Exception as e:
+        logger.error(f"Erro inesperado em {titulo}: {e}")
+        try:
+            _fechar_modal(page)
+        except Exception:
+            pass
+        rastreamento.registrar(job_id, titulo, empresa, "erro")
+        return "erro"
+
+
+def _encontrar_btn_avancar(page: Page):
+    """Tenta encontrar o botão de avançar/próxima etapa."""
+    for sel in SEL_BTN_AVANCAR.split(", "):
+        btn = page.query_selector(sel.strip())
+        if btn and btn.is_visible():
+            return btn
+    # Fallback: qualquer botão primário no footer do modal
+    btns = page.query_selector_all("footer .artdeco-button--primary")
+    for btn in btns:
+        texto = (btn.inner_text() or "").lower()
+        if any(palavra in texto for palavra in ["próximo", "continuar", "avançar", "next", "continue"]):
+            return btn
+    return None
+
+
+def _preencher_passo_atual(page: Page, config: dict) -> None:
+    """Detecta e preenche todos os campos do passo atual do modal."""
+    modal = page.query_selector(SEL_MODAL)
+    if not modal:
+        return
+
+    # Salva o HTML do passo (sempre) — facilita diagnosticar campos não tratados.
+    _dump_modal_passo(modal)
+
+    comportamento = config.get("comportamento", {})
+    digitar_lento = comportamento.get("digitar_devagar", True)
+    delay_char = comportamento.get("delay_por_caractere", 0.05)
+
+    # Upload de currículo — só se ainda não houver currículo selecionado na conta.
+    # O LinkedIn geralmente já traz um currículo pré-anexado (cards de seleção),
+    # então evitamos re-subir o arquivo a cada vaga (geraria duplicatas).
+    ja_tem_curriculo = bool(
+        modal.query_selector("input[type='radio'][name*='resume'], "
+                             "label[for*='resume'], .jobs-document-upload-redesign-card__container, "
+                             ".jobs-document-upload__title")
+    )
+    if not ja_tem_curriculo:
+        for inp in modal.query_selector_all("input[type='file']"):
+            try:
+                if CURRICULO_PATH.exists():
+                    inp.set_input_files(str(CURRICULO_PATH))
+                    logger.info("  Currículo anexado (upload).")
+                    time.sleep(1.5)
+            except Exception as e:
+                logger.debug(f"Erro ao anexar arquivo: {e}")
+    else:
+        logger.info("  Currículo já presente na conta — upload dispensado.")
+
+    # Campos de texto e número (e comboboxes disfarçados de input)
+    for inp in modal.query_selector_all("input[type='text'], input[type='number'], input[type='tel']"):
+        try:
+            if not inp.is_visible() or not inp.is_enabled():
+                continue
+            # Já preenchido — pula
+            valor_atual = inp.input_value()
+            if valor_atual and valor_atual.strip() and not _e_placeholder(valor_atual):
+                continue
+
+            label = _obter_label(page, inp)
+            if not label:
+                continue
+
+            # É um combobox/autocomplete (dropdown disfarçado)? Tenta extrair opções.
+            opcoes_combo = _opcoes_de_combobox(page, inp)
+            if opcoes_combo:
+                logger.info(f"  Combobox pendente: '{label}' | opções={opcoes_combo}")
+                resposta = respostas.resolver(label, opcoes=opcoes_combo, tipo="select")
+                if resposta:
+                    _preencher_combobox(page, inp, resposta, opcoes_combo, digitar_lento, delay_char)
+                    aguardar(config)
+                continue
+
+            tipo = inp.get_attribute("type") or "text"
+            resposta = respostas.resolver(label, tipo=tipo)
+            if resposta:
+                if digitar_lento:
+                    inp.click()
+                    inp.fill("")
+                    inp.type(resposta, delay=int(delay_char * 1000))
+                else:
+                    inp.fill(resposta)
+                aguardar(config)
+        except Exception as e:
+            logger.debug(f"Erro ao preencher input texto: {e}")
+
+    # Campos de telefone (código de país + número)
+    for inp in modal.query_selector_all("input[type='tel']"):
+        try:
+            if not inp.is_visible():
+                continue
+            # Tenta preencher com código de país se for esse campo
+            label = _obter_label(page, inp).lower()
+            tel = respostas.telefone_formatado()
+            if "codigo" in label or "country" in label or "pais" in label:
+                inp.fill(tel["codigo_pais"])
+            elif tel["numero"] and not inp.input_value().strip():
+                if digitar_lento:
+                    inp.type(tel["numero"], delay=int(delay_char * 1000))
+                else:
+                    inp.fill(tel["numero"])
+        except Exception as e:
+            logger.debug(f"Erro ao preencher telefone: {e}")
+
+    # Selects nativos (dropdowns "Selecionar opção" / "Select an option")
+    for sel_el in modal.query_selector_all("select"):
+        try:
+            if not sel_el.is_visible() or not sel_el.is_enabled():
+                continue
+
+            opcoes = _opcoes_de_select(sel_el)
+
+            # Já respondido (valor atual não é placeholder)? então pula.
+            atual = (sel_el.input_value() or "").strip()
+            if atual and not _e_placeholder(atual):
+                continue
+
+            label = _obter_label(page, sel_el)
+
+            # Se só existe UMA opção real (ex.: e-mail, código do país), seleciona sozinho.
+            if len(opcoes) == 1:
+                if _selecionar_opcao(sel_el, opcoes[0], opcoes):
+                    logger.info(f"  Select '{label}' = '{opcoes[0]}' (única opção)")
+                    aguardar(config)
+                continue
+
+            logger.info(f"  Select pendente: '{label}' | opções={opcoes}")
+            resposta = respostas.resolver(label, opcoes=opcoes, tipo="select")
+            if resposta:
+                if _selecionar_opcao(sel_el, resposta, opcoes):
+                    logger.info(f"  Select '{label}' = '{resposta}'")
+                else:
+                    logger.warning(f"  Não consegui aplicar '{resposta}' no select '{label}'")
+                aguardar(config)
+            else:
+                logger.warning(f"  Select '{label}' ficou sem resposta (pulado pelo usuário).")
+        except Exception as e:
+            logger.debug(f"Erro ao preencher select: {e}")
+
+    # Radios e checkboxes simples (perguntas Yes/No)
+    grupos = modal.query_selector_all("fieldset")
+    for grupo in grupos:
+        try:
+            legend = grupo.query_selector("legend")
+            pergunta = legend.inner_text().strip() if legend else ""
+            if not pergunta:
+                continue
+
+            radios = grupo.query_selector_all("input[type='radio']")
+            checkboxes = grupo.query_selector_all("input[type='checkbox']")
+
+            if radios:
+                opcoes = []
+                for r in radios:
+                    lbl = r.evaluate("el => { const l = document.querySelector(`label[for='${el.id}']`); return l ? l.innerText : ''; }")
+                    opcoes.append(lbl.strip() if lbl else "")
+                resposta = respostas.resolver(pergunta, opcoes=[o for o in opcoes if o], tipo="radio")
+                if resposta:
+                    for r in radios:
+                        lbl_text = r.evaluate("el => { const l = document.querySelector(`label[for='${el.id}']`); return l ? l.innerText : ''; }")
+                        if normalizar_texto(lbl_text) == normalizar_texto(resposta):
+                            r.click()
+                            aguardar(config)
+                            break
+        except Exception as e:
+            logger.debug(f"Erro ao preencher radio/checkbox: {e}")
+
+
+def _obter_label(page: Page, elemento) -> str:
+    """Tenta extrair o texto de label associado a um campo (sem duplicação)."""
+    try:
+        el_id = elemento.get_attribute("id")
+        if el_id:
+            # escapa aspas no id para o seletor
+            label_el = page.query_selector(f'label[for="{el_id}"]')
+            if label_el:
+                return _texto_limpo(label_el.inner_text())
+        # Tenta label/legenda ancestral
+        texto = elemento.evaluate(
+            """el => {
+                let el2 = el.closest('div.fb-dash-form-element, div.jobs-easy-apply-form-element, fieldset');
+                if (el2) {
+                    let lbl = el2.querySelector('label, legend, span[aria-hidden="true"]');
+                    if (lbl) return lbl.innerText;
+                }
+                return '';
+            }"""
+        )
+        return _texto_limpo(texto)
+    except Exception:
+        return ""
+
+
+def _enviar_automatico(page: Page, vaga: dict, config: dict) -> str:
+    """Clica em Enviar sem pedir confirmação ao usuário. Retorna 'enviada' ou 'erro'."""
+    if WEB_MODE:
+        write_web_msg({
+            "type": "log",
+            "message": f"Enviando automaticamente: {vaga['titulo']} @ {vaga['empresa']}",
+            "level": "info",
+        })
+    logger.info(f"  Enviando automaticamente: {vaga['titulo']} @ {vaga['empresa']}")
+    try:
+        btn_enviar = page.wait_for_selector(SEL_BTN_ENVIAR, timeout=5000)
+        if btn_enviar:
+            aguardar(config)
+            btn_enviar.click()
+            time.sleep(2)
+            logger.info(f"Candidatura ENVIADA: {vaga['titulo']} @ {vaga['empresa']}")
+            _finalizar_pos_envio(page, vaga)
+            return "enviada"
+    except Exception as e:
+        logger.error(f"Erro ao clicar em Enviar: {e}")
+        return "erro"
+    return "enviada"
+
+
+def _mostrar_resumo_e_aguardar(page: Page, vaga: dict) -> None:
+    if WEB_MODE:
+        return  # popup enviado em _aguardar_confirmacao_usuario
+    console.print(
+        Panel(
+            f"[bold green]CANDIDATURA PRONTA PARA ENVIO[/bold green]\n\n"
+            f"[yellow]Vaga:[/yellow]    {vaga['titulo']}\n"
+            f"[yellow]Empresa:[/yellow] {vaga['empresa']}\n"
+            f"[yellow]URL:[/yellow]     {vaga['url']}\n\n"
+            f"[bold]O formulário foi preenchido. Revise no navegador.[/bold]\n"
+            f"[dim]Pressione ENTER para enviar ou digite 'pular'.[/dim]",
+            title="Revisão necessária",
+            border_style="green",
+        )
+    )
+
+
+def _aguardar_confirmacao_usuario(page: Page, vaga: dict, config: dict) -> str:
+    """Aguarda confirmação do usuário antes de enviar. Retorna 'enviada', 'pulada' ou 'erro'."""
+    if WEB_MODE:
+        write_web_msg({
+            "type": "review",
+            "vaga": {
+                "titulo": vaga["titulo"],
+                "empresa": vaga["empresa"],
+                "url": vaga["url"],
+            },
+        })
+        resp = read_web_response()
+        if resp.get("action") == "skip":
+            _fechar_modal(page)
+            return "pulada"
+        # Clica em Enviar automaticamente após confirmação do usuário
+        try:
+            btn_enviar = page.wait_for_selector(SEL_BTN_ENVIAR, timeout=5000)
+            if btn_enviar:
+                aguardar(config)
+                btn_enviar.click()
+                time.sleep(2)
+                logger.info(f"Candidatura ENVIADA: {vaga['titulo']} @ {vaga['empresa']}")
+                _finalizar_pos_envio(page, vaga)
+                return "enviada"
+        except Exception as e:
+            logger.error(f"Erro ao clicar em Enviar: {e}")
+            return "erro"
+        return "enviada"
+
+    # modo terminal
+    resposta = input("\n[ENTER para enviar / 'pular' para pular] > ").strip().lower()
+    if resposta == "pular":
+        _fechar_modal(page)
+        return "pulada"
+
+    try:
+        btn_enviar = page.wait_for_selector(SEL_BTN_ENVIAR, timeout=5000)
+        if btn_enviar:
+            aguardar(config)
+            btn_enviar.click()
+            time.sleep(2)
+            logger.info(f"Candidatura ENVIADA: {vaga['titulo']} @ {vaga['empresa']}")
+            _finalizar_pos_envio(page, vaga)
+            return "enviada"
+    except Exception as e:
+        logger.error(f"Erro ao clicar em Enviar: {e}")
+        return "erro"
+
+    return "enviada"
+
+
+def _fechar_modal(page: Page) -> None:
+    try:
+        btn = page.query_selector(SEL_BTN_FECHAR)
+        if btn:
+            btn.click()
+            time.sleep(1)
+            # Confirma descarte se aparecer popup
+            btn_descartar = page.query_selector(
+                "button[aria-label='Descartar'], button[aria-label='Discard']"
+            )
+            if btn_descartar:
+                btn_descartar.click()
+    except Exception:
+        pass
+
+
+def _clicar_botao_confirmacao(page: Page, textos: tuple) -> str | None:
+    """Clica no primeiro botão/link visível cujo texto ou aria-label confirme o diálogo."""
+    try:
+        for b in page.query_selector_all("button, a[role='button'], a"):
+            try:
+                if not b.is_visible():
+                    continue
+                t = normalizar_texto(b.inner_text() or "")
+                al = normalizar_texto(b.get_attribute("aria-label") or "")
+                for alvo in textos:
+                    bate = (t == alvo or al == alvo
+                            or (len(alvo) > 3 and (t.startswith(alvo) or al.startswith(alvo))))
+                    if bate:
+                        b.click()
+                        return alvo
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return None
+
+
+def _finalizar_pos_envio(page: Page, vaga: dict) -> None:
+    """
+    Trata o diálogo que o LinkedIn mostra DEPOIS de enviar a candidatura:
+    clica em 'Sim'/'Concluído'/'OK' para confirmar e garantir que a vaga fique
+    registrada como enviada (evita repetir). Tira screenshot e verifica o estado.
+    """
+    time.sleep(2)
+    _dump_erro(page, f"pos_envio_{vaga['job_id']}")  # screenshot para conferência
+
+    # 1) Confirma o diálogo (clicar 'Sim' conforme pedido; cobre PT e EN)
+    clicado = _clicar_botao_confirmacao(
+        page, ("sim", "yes", "concluido", "done", "ok", "entendi", "got it")
+    )
+    if clicado:
+        logger.info(f"  Pós-envio: cliquei em '{clicado}' para confirmar a candidatura.")
+        time.sleep(1)
+
+    # 2) Fecha qualquer modal/sugestão remanescente
+    _fechar_modal(page)
+    time.sleep(1)
+
+    # 3) Verifica o sinal nativo: a vaga deve aparecer como 'Candidatura enviada'
+    if _ja_candidatado(page):
+        logger.info("  Confirmado: LinkedIn marca a vaga como 'Candidatura enviada'.")
+    else:
+        logger.warning(
+            "  Não detectei a marca 'Candidatura enviada' após o envio. "
+            "Confira logs/pos_envio_*.png para ver o diálogo."
+        )

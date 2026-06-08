@@ -1,0 +1,171 @@
+import yaml
+import logging
+import threading
+from pathlib import Path
+from rapidfuzz import process, fuzz
+
+from .utils import normalizar_texto, WEB_MODE, write_web_msg, read_web_response
+from . import matcher
+
+_write_lock = threading.Lock()   # serializa escritas em _respostas e no YAML
+
+BASE_DIR = Path(__file__).parent.parent
+RESPOSTAS_PATH = BASE_DIR / "config" / "respostas.yaml"
+PERFIL_PATH = BASE_DIR / "config" / "perfil.yaml"
+CONFIG_PATH = BASE_DIR / "config" / "config.yaml"
+
+logger = logging.getLogger("bot_curriculo")
+
+_respostas: dict = {}
+_perfil: dict = {}
+_threshold: int | None = None
+
+
+def _carregar():
+    global _respostas, _perfil, _threshold
+    if RESPOSTAS_PATH.exists():
+        with open(RESPOSTAS_PATH, encoding="utf-8") as f:
+            _respostas = yaml.safe_load(f) or {}
+    if PERFIL_PATH.exists():
+        with open(PERFIL_PATH, encoding="utf-8") as f:
+            _perfil = yaml.safe_load(f) or {}
+    # threshold de similaridade (config.yaml > matching > threshold)
+    _threshold = matcher.DEFAULT_THRESHOLD
+    if CONFIG_PATH.exists():
+        try:
+            with open(CONFIG_PATH, encoding="utf-8") as f:
+                cfg = yaml.safe_load(f) or {}
+            _threshold = int(cfg.get("matching", {}).get("threshold", matcher.DEFAULT_THRESHOLD))
+        except Exception:
+            pass
+
+
+def _salvar_resposta(pergunta_normalizada: str, resposta: str) -> None:
+    with _write_lock:
+        _respostas[pergunta_normalizada] = resposta
+        with open(RESPOSTAS_PATH, "w", encoding="utf-8") as f:
+            yaml.dump(_respostas, f, allow_unicode=True, default_flow_style=False, sort_keys=True)
+    logger.info(f"Nova resposta salva: '{pergunta_normalizada}' -> '{resposta}'")
+
+
+def resolver(pergunta: str, opcoes: list[str] | None = None, tipo: str = "texto") -> str | None:
+    """
+    Tenta resolver a resposta para uma pergunta de triagem.
+    - pergunta: texto da pergunta como aparece no formulário
+    - opcoes: lista de opções disponíveis (para selects/radios)
+    - tipo: "texto", "select", "radio", "checkbox", "numero"
+
+    Retorna a resposta ou None se não encontrada.
+    Se não encontrar, pausa e pergunta ao usuário (que decide e salva).
+    """
+    if not _respostas:
+        _carregar()
+
+    # Layer 1: O(1) — chave canônica language-neutral (novo formato)
+    canonical = matcher.canonicalizar(pergunta)
+    if canonical and canonical in _respostas:
+        resposta = str(_respostas[canonical])
+        logger.info(f"  Resposta (canônica): '{pergunta}' -> '{resposta}'  [key: {canonical!r}]")
+        return _ajustar_resposta(resposta, opcoes)
+
+    # Layer 2: backward-compat — chave normalizada legada (antes da migração)
+    pergunta_norm = normalizar_texto(pergunta)
+    if pergunta_norm in _respostas:
+        resposta = str(_respostas[pergunta_norm])
+        logger.info(f"  Resposta (legada): '{pergunta}' -> '{resposta}'")
+        return _ajustar_resposta(resposta, opcoes)
+
+    # Layer 3: fuzzy — fallback para casos parciais ou não mapeados
+    res = matcher.buscar_resposta(pergunta, _respostas, opcoes=opcoes,
+                                  threshold=_threshold or matcher.DEFAULT_THRESHOLD)
+    if res:
+        logger.info(
+            f"  Resposta (similar {res['score']}%, esperado={res['esperado']}): "
+            f"'{pergunta}' ~ '{res['chave']}' -> '{res['resposta']}'"
+        )
+        if res.get("rejeitados"):
+            for ch, rp, tr, sc in res["rejeitados"]:
+                logger.info(f"    (descartado por tipo {tr}: '{ch}'={rp} score={sc})")
+        return res["resposta"]
+
+    # Nada compatível — pergunta ao usuário e salva com chave canônica
+    chave_salvar = canonical if canonical else pergunta_norm
+    logger.info(f"  Sem correspondência para: '{pergunta}' — perguntando ao usuário. [key: {chave_salvar!r}]")
+    return _perguntar_usuario(pergunta, chave_salvar, opcoes, tipo)
+
+
+def _ajustar_resposta(resposta: str, opcoes: list[str] | None) -> str:
+    """
+    Se há opções disponíveis, tenta encontrar a opção mais próxima da resposta.
+    """
+    if not opcoes:
+        return resposta
+    opcoes_norm = [normalizar_texto(o) for o in opcoes]
+    resp_norm = normalizar_texto(resposta)
+    resultado = process.extractOne(
+        resp_norm, opcoes_norm, scorer=fuzz.token_sort_ratio, score_cutoff=60
+    )
+    if resultado:
+        _, _, idx = resultado
+        return opcoes[idx]
+    # Retorna a resposta original e deixa o preenchimento tentar
+    return resposta
+
+
+def _perguntar_usuario(
+    pergunta: str, pergunta_norm: str, opcoes: list[str] | None, tipo: str
+) -> str | None:
+    if WEB_MODE:
+        write_web_msg({
+            "type": "intervention",
+            "question": pergunta,
+            "options": opcoes or [],
+            "field_type": tipo,
+        })
+        resp = read_web_response()
+        if resp.get("action") == "skip":
+            return None
+        resposta = resp.get("value", "").strip()
+        if resposta:
+            _salvar_resposta(pergunta_norm, resposta)
+        return resposta or None
+
+    # modo terminal
+    print("\n" + "=" * 60)
+    print("PERGUNTA NÃO MAPEADA — Sua resposta é necessária")
+    print("=" * 60)
+    print(f"Pergunta: {pergunta}")
+    if opcoes:
+        print("Opções disponíveis:")
+        for i, op in enumerate(opcoes, 1):
+            print(f"  {i}. {op}")
+        print("\nDigite o número da opção ou o texto da resposta:")
+    else:
+        print(f"Tipo: {tipo}")
+        print("Digite sua resposta:")
+
+    resposta = input("> ").strip()
+
+    if opcoes and resposta.isdigit():
+        idx = int(resposta) - 1
+        if 0 <= idx < len(opcoes):
+            resposta = opcoes[idx]
+
+    if resposta:
+        _salvar_resposta(pergunta_norm, resposta)
+        print(f"Resposta salva: '{resposta}'\n")
+        return resposta
+
+    print("Nenhuma resposta fornecida — campo será pulado.\n")
+    return None
+
+
+def telefone_formatado() -> dict:
+    """Retorna dados de telefone do perfil."""
+    if not _perfil:
+        _carregar()
+    tel = _perfil.get("telefone", {})
+    return {
+        "codigo_pais": tel.get("codigo_pais", "+55"),
+        "numero": (tel.get("ddd", "") + tel.get("numero", "")).replace(" ", ""),
+    }

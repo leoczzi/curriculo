@@ -1,0 +1,12 @@
+session/
+data/aplicadas.db
+data/curriculo.pdf
+logs/
+.env
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+config/respostas.yaml.bak
+config/perfil.yaml
