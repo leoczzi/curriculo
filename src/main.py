@@ -271,6 +271,7 @@ def main() -> None:
 
     pw = context = page = None
     resultados = {"enviada": 0, "dry_run": 0, "pulada": 0, "ja_candidatado": 0, "redirecionado": 0, "duplicada": 0, "erro": 0}
+    candidatadas = 0   # contador global de candidaturas enviadas nesta execução
 
     try:
         pw, context, page = criar_contexto()
@@ -329,7 +330,7 @@ def main() -> None:
             resp_q = register_tab(tab_id)
             set_tab_context(tab_id, resp_q)
 
-            candidatadas = 0
+            # candidatadas já inicializado antes — preserva o que foi enviado pela fila
             for vaga in vagas:
                 if STOP_FLAG.exists():
                     STOP_FLAG.unlink(missing_ok=True)
