@@ -12,15 +12,18 @@ busca:
   - Especialista em IA
   - Desenvolvedor IA
   - Engenheiro de Machine Learning
-  localizacao: Brasil
-  data_publicacao: mes
-  apenas_remoto: true
-  nivel_senioridade: ''
+  - ML Engineer
+  - ML Developer
+  - Engenheiro de ML
+  - Especialista em ML
   palavras_blacklist:
   - Junior
   - Pleno
   - Jr.
   - 'Jr '
+  localizacao: Brasil
+  data_publicacao: mes
+  nivel_senioridade: ''
 candidatura:
   max_por_execucao: 10
   max_por_dia: 20
@@ -33,3 +36,9 @@ comportamento:
   pausa_entre_vagas_max: 15
   digitar_devagar: true
   delay_por_caractere: 0.05
+modo_trabalho:
+  remoto: true
+  hibrido: true
+  presencial: false
+  localizacao_fallback: São Paulo, SP, Brasil
+  min_vagas_antes_fallback: 5

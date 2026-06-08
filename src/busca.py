@@ -26,14 +26,16 @@ SEL_TITULO = "a.job-card-container__link, a.job-card-list__title--link"
 SEL_EMPRESA = ".artdeco-entity-lockup__subtitle, .job-card-container__primary-description"
 
 
-def _montar_url(keyword: str, config: dict, pagina: int = 0) -> str:
+def _montar_url(keyword: str, config: dict, pagina: int = 0,
+                localizacao_override: str | None = None,
+                f_wt_override: str | None = None) -> str:
     busca = config.get("busca", {})
     params = {
         "keywords": keyword,
         "f_AL": "true",  # Candidatura simplificada / Easy Apply
         "start": str(pagina * 25),
     }
-    localizacao = busca.get("localizacao", "Brasil")
+    localizacao = localizacao_override or busca.get("localizacao", "Brasil")
     if localizacao:
         params["location"] = localizacao
 
@@ -41,7 +43,9 @@ def _montar_url(keyword: str, config: dict, pagina: int = 0) -> str:
     if data_pub:
         params["f_TPR"] = data_pub
 
-    if busca.get("apenas_remoto"):
+    if f_wt_override:
+        params["f_WT"] = f_wt_override
+    elif busca.get("apenas_remoto"):          # fallback legado
         params["f_WT"] = "2"
 
     return "https://www.linkedin.com/jobs/search/?" + urlencode(params)
@@ -189,30 +193,51 @@ def _extrair_card(card) -> dict | None:
 
 def coletar_vagas(page: Page, config: dict) -> list[dict]:
     """
-    Percorre todas as palavras-chave configuradas e coleta vagas de Easy Apply.
-    Retorna lista de dicts com job_id, titulo, empresa, url (deduplicadas por job_id).
+    Percorre palavras-chave e modalidades de trabalho (remoto → híbrido → presencial).
+    Só passa para a próxima modalidade se a anterior retornar poucas vagas.
     """
     busca = config.get("busca", {})
     palavras = busca.get("palavras_chave", [])
     blacklist = busca.get("palavras_blacklist", [])
     vagas: dict[str, dict] = {}
-    vistos_te: set[str] = set()  # chaves "empresa||titulo" já coletadas (dedup mesma função)
+    vistos_te: set[str] = set()
 
-    # Para não varrer dezenas de páginas antes de candidatar, paramos a coleta
-    # assim que tivermos vagas suficientes (folga de 3x sobre o limite de envio).
     max_exec = (config.get("candidatura", {}).get("max_por_execucao") or 10)
     limite_coleta = max(max_exec * 3, 30)
 
-    for kw_idx, keyword in enumerate(palavras):
-        if len(vagas) >= limite_coleta:
-            logger.info(f"Limite de coleta ({limite_coleta}) atingido — parando busca.")
-            break
-        logger.info(f"Buscando vagas: '{keyword}'")
-        pagina = 0
-        sem_resultado = 0
+    # Modalidades de trabalho (LinkedIn f_WT: 2=Remoto, 3=Híbrido, 1=Presencial)
+    mt = config.get("modo_trabalho", {})
+    loc_principal   = busca.get("localizacao", "Brasil")
+    loc_fallback    = mt.get("localizacao_fallback", loc_principal)
+    min_fallback    = mt.get("min_vagas_antes_fallback", 5)
 
-        while sem_resultado < 2 and pagina < 40 and len(vagas) < limite_coleta:
-            url = _montar_url(keyword, config, pagina)
+    modos: list[tuple[str, str | None, str]] = []
+    if mt.get("remoto", True):
+        modos.append(("remoto", "2", loc_principal))
+    if mt.get("hibrido", False):
+        modos.append(("hibrido", "3", loc_fallback))
+    if mt.get("presencial", False):
+        modos.append(("presencial", "1", loc_fallback))
+    # Compatibilidade: se nenhum modo configurado, usa apenas_remoto legado
+    if not modos:
+        f_wt = "2" if busca.get("apenas_remoto") else None
+        modos = [("busca", f_wt, loc_principal)]
+
+    for modo_nome, f_wt, localizacao in modos:
+        vagas_antes_modo = len(vagas)
+        logger.info(f"Modalidade: {modo_nome} (f_WT={f_wt}, local='{localizacao}')")
+
+        for kw_idx, keyword in enumerate(palavras):
+            if len(vagas) >= limite_coleta:
+                logger.info(f"Limite de coleta ({limite_coleta}) atingido.")
+                break
+            logger.info(f"  Buscando: '{keyword}'")
+            pagina = 0
+            sem_resultado = 0
+
+            while sem_resultado < 2 and pagina < 40 and len(vagas) < limite_coleta:
+                url = _montar_url(keyword, config, pagina,
+                                  localizacao_override=localizacao, f_wt_override=f_wt)
             logger.info(f"  Carregando página {pagina + 1}: {url}")
 
             # goto com 1 retry (o LinkedIn às vezes aborta a 1ª navegação)
@@ -306,9 +331,21 @@ def coletar_vagas(page: Page, config: dict) -> list[dict]:
             pagina += 1
             time.sleep(1.5)
 
-        # Pausa entre palavras-chave para não parecer robô
-        if kw_idx < len(palavras) - 1:
-            time.sleep(3)
+            # Pausa entre palavras-chave para não parecer robô
+            if kw_idx < len(palavras) - 1:
+                time.sleep(3)
+
+        # Avalia se deve tentar próxima modalidade (fallback)
+        novas_neste_modo = len(vagas) - vagas_antes_modo
+        logger.info(f"Modalidade '{modo_nome}': {novas_neste_modo} vagas novas "
+                    f"(total: {len(vagas)})")
+        if len(vagas) >= limite_coleta:
+            break
+        if novas_neste_modo >= min_fallback:
+            logger.info(f"  {novas_neste_modo} >= {min_fallback} — sem necessidade de fallback.")
+            break
+        logger.info(f"  Apenas {novas_neste_modo} vagas em '{modo_nome}' "
+                    f"— tentando próxima modalidade.")
 
     logger.info(f"Total de vagas encontradas (deduplicadas): {len(vagas)}")
     if not vagas:
