@@ -135,26 +135,61 @@ async def start_bot(request: Request):
 STOP_FLAG = BASE_DIR / "data" / ".stop_flag"
 
 
+def _resumo_do_banco() -> dict:
+    """Lê o banco e retorna contagem de status da sessão de hoje."""
+    try:
+        import sqlite3
+        from datetime import date
+        db = BASE_DIR / "data" / "aplicadas.db"
+        if not db.exists():
+            return {}
+        conn = sqlite3.connect(str(db))
+        hoje = str(date.today())
+        rows = conn.execute(
+            "SELECT status, COUNT(*) FROM candidaturas WHERE data=? GROUP BY status",
+            (hoje,)
+        ).fetchall()
+        conn.close()
+        return {r[0]: r[1] for r in rows}
+    except Exception:
+        return {}
+
+
+def _enviar_resumo_final(msg_extra: str = "") -> None:
+    """Envia o resumo da sessão via WebSocket consultando o banco."""
+    resultados = _resumo_do_banco()
+    if msg_extra:
+        _enqueue({"type": "log", "message": msg_extra, "level": "warning"})
+    _enqueue({"type": "done", "results": resultados})
+    _enqueue({"type": "status", "running": False})
+
+
 @app.post("/api/stop")
 async def stop_bot_graceful():
     """Sinaliza parada suave: bot termina a candidatura atual e para."""
     STOP_FLAG.parent.mkdir(exist_ok=True)
     STOP_FLAG.touch()
-    _enqueue({"type": "log", "message": "Parada solicitada — aguardando candidatura atual terminar...", "level": "warning"})
+    _enqueue({"type": "log",
+              "message": "Parada solicitada — aguardando candidatura atual terminar...",
+              "level": "warning"})
+    # Agenda envio do resumo após 30 s caso o bot não envie ele mesmo
+    def _fallback():
+        import time; time.sleep(30)
+        if _bot_proc is None or _bot_proc.poll() is not None:
+            _enviar_resumo_final()
+    threading.Thread(target=_fallback, daemon=True).start()
     return {"ok": True}
 
 
 @app.post("/api/force-stop")
 async def force_stop_bot():
-    """Mata o processo imediatamente."""
+    """Mata o processo imediatamente e envia o resumo do banco."""
     global _bot_proc
     STOP_FLAG.unlink(missing_ok=True)
     if _bot_proc and _bot_proc.poll() is None:
         _bot_proc.terminate()
     _bot_proc = None
-    _enqueue({"type": "status", "running": False})
-    _enqueue({"type": "log", "message": "Bot interrompido à força.", "level": "warning"})
-    return {"ok": True}
+    _enviar_resumo_final("Bot interrompido à força.")
 
 
 @app.get("/api/bot-status")
@@ -182,7 +217,8 @@ def _read_bot_output():
     except Exception:
         pass
     finally:
-        _enqueue({"type": "status", "running": False})
+        # Se o bot não enviou "done" (saiu com erro/kill), servidor envia pelo banco
+        _enviar_resumo_final()
 
 # ── Config ────────────────────────────────────────────────────────────────────
 

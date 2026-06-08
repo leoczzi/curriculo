@@ -689,7 +689,12 @@ function handleMsg(msg) {
     case 'log':    appendLog(msg.message, msg.level || 'info'); break;
     case 'status': setRunning(msg.running); break;
     case 'intervention': showIntervention(msg); break;
-    case 'done':   setRunning(false); if(msg.results) showResults(msg.results); break;
+    case 'done':
+      setRunning(false);
+      // Sempre mostra/atualiza o resumo — o servidor pode enviar após force-stop ou fallback
+      if (msg.results && Object.values(msg.results).some(v => v > 0))
+        showResults(msg.results);
+      break;
     case 'fila_atualizada': renderFila(); break;
   }
 }
