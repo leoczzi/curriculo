@@ -237,6 +237,14 @@ async def post_respostas(request: Request):
     return {"ok": True}
 
 
+@app.get("/api/redirecionados")
+async def get_redirecionados():
+    path = BASE_DIR / "data" / "redirecionados.yaml"
+    if not path.exists():
+        return []
+    return _load(path) or []
+
+
 @app.get("/api/curriculo-status")
 async def curriculo_status():
     exists = CURRICULO.exists()

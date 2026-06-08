@@ -152,6 +152,7 @@ tbody tr:hover td input{background:var(--g100)}
 .res-pulada{background:var(--g100);color:var(--g600);border:1px solid var(--g200)}
 .res-duplicada{background:#faf5ff;color:#7e22ce;border:1px solid #e9d5ff}
 .res-ja-cand{background:#ecfeff;color:#0e7490;border:1px solid #a5f3fc}
+.res-redir{background:#fefce8;color:#854d0e;border:1px solid #fef08a}
 .btn-skip-applied{background:transparent;border:1.5px solid var(--orange);color:var(--orange);padding:8px 14px;border-radius:20px;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit;transition:all .15s}
 .btn-skip-applied:hover{background:#fff7ed}
 .res-erro{background:#fff0f0;color:var(--red);border:1px solid #fcc}
@@ -568,8 +569,8 @@ function clearLog() {
 
 function showResults(r) {
   const row = document.getElementById('results-row');
-  const map = {enviada:'res-enviada', dry_run:'res-dry', pulada:'res-pulada', ja_candidatado:'res-ja-cand', duplicada:'res-duplicada', erro:'res-erro'};
-  const labels = {enviada:'Enviadas', dry_run:'Simuladas', pulada:'Puladas', ja_candidatado:'Já candidatado', duplicada:'Duplicadas', erro:'Erros'};
+  const map = {enviada:'res-enviada', dry_run:'res-dry', pulada:'res-pulada', ja_candidatado:'res-ja-cand', redirecionado:'res-redir', duplicada:'res-duplicada', erro:'res-erro'};
+  const labels = {enviada:'Enviadas', dry_run:'Simuladas', pulada:'Puladas', ja_candidatado:'Já candidatado', redirecionado:'Links externos', duplicada:'Duplicadas', erro:'Erros'};
   row.innerHTML = Object.entries(r).map(([k,v]) =>
     `<span class="res-badge ${map[k]||'res-pulada'}">${labels[k]||k}: ${v}</span>`
   ).join('');

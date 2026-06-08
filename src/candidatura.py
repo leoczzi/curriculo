@@ -64,6 +64,40 @@ class ErroPreenchimento(Exception):
     pass
 
 
+class VagaRedirecionada(ErroPreenchimento):
+    """Modal não abriu — a vaga redireciona para site externo (Workday, Greenhouse, etc.)."""
+    def __init__(self, url_externa: str):
+        super().__init__("Modal de candidatura não abriu")
+        self.url_externa = url_externa
+
+
+def _salvar_redirecionada(vaga: dict, url_externa: str) -> None:
+    """Persiste a vaga que redirecionou para site externo em data/redirecionados.yaml."""
+    import yaml
+    from datetime import date
+    path = BASE_DIR / "data" / "redirecionados.yaml"
+    try:
+        existentes: list = yaml.safe_load(path.read_text(encoding="utf-8")) or [] if path.exists() else []
+    except Exception:
+        existentes = []
+    # Evita duplicatas pelo job_id
+    ids_salvos = {str(e.get("job_id")) for e in existentes}
+    if str(vaga["job_id"]) in ids_salvos:
+        return
+    existentes.append({
+        "job_id":       vaga["job_id"],
+        "titulo":       vaga["titulo"],
+        "empresa":      vaga["empresa"],
+        "url_linkedin": vaga["url"],
+        "url_externa":  url_externa,
+        "data":         str(date.today()),
+    })
+    path.parent.mkdir(exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        yaml.dump(existentes, f, allow_unicode=True, default_flow_style=False, sort_keys=False)
+    logger.info(f"  Link externo salvo em data/redirecionados.yaml: {url_externa}")
+
+
 def _dump_erro(page: Page, nome: str) -> None:
     """Salva screenshot + HTML para diagnóstico quando algo falha."""
     try:
@@ -331,7 +365,7 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict, dry_run: bool = Fa
             logger.info("  Modal de candidatura aberto.")
         except Exception:
             _dump_erro(page, f"sem_modal_{job_id}")
-            raise ErroPreenchimento("Modal de candidatura não abriu")
+            raise VagaRedirecionada(page.url)   # page.url já é o link externo
 
         # Percorre os passos do formulário
         passos_completados = 0
@@ -394,6 +428,16 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict, dry_run: bool = Fa
         logger.info(f"Pulando (não é Easy Apply): {e}")
         rastreamento.registrar(job_id, titulo, empresa, "pulada")
         return "pulada"
+
+    except VagaRedirecionada as e:
+        logger.info(f"Redirecionamento externo em {titulo}: {e.url_externa}")
+        _salvar_redirecionada(vaga, e.url_externa)
+        rastreamento.registrar(job_id, titulo, empresa, "redirecionado")
+        if WEB_MODE:
+            write_web_msg({"type": "log",
+                           "message": f"Link externo salvo: {titulo} @ {empresa}",
+                           "level": "warning"})
+        return "redirecionado"
 
     except ErroPreenchimento as e:
         logger.error(f"Erro de preenchimento em {titulo}: {e}")
