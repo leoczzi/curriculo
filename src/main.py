@@ -331,9 +331,6 @@ def main() -> None:
             set_tab_context(tab_id, resp_q)
 
             # candidatadas já inicializado antes — preserva o que foi enviado pela fila
-            aviso_n = config.get("comportamento", {}).get("aviso_sonoro_apos_puladas", 5)
-            puladas_consecutivas = 0
-
             for vaga in vagas:
                 if STOP_FLAG.exists():
                     STOP_FLAG.unlink(missing_ok=True)
@@ -351,16 +348,6 @@ def main() -> None:
 
                 if status in ("enviada", "dry_run"):
                     candidatadas += 1
-                    puladas_consecutivas = 0          # reset ao candidatar
-                elif status in ("pulada", "duplicada", "redirecionado"):
-                    puladas_consecutivas += 1
-                    if aviso_n > 0 and puladas_consecutivas >= aviso_n and WEB_MODE:
-                        write_web_msg({"type": "alerta_puladas",
-                                       "count": puladas_consecutivas})
-                        puladas_consecutivas = 0      # reset após o aviso
-                else:
-                    puladas_consecutivas = 0
-
                 if status not in ("pulada", "duplicada"):
                     aguardar(config, extra=True)
 
