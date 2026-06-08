@@ -30,11 +30,14 @@ def _montar_url(keyword: str, config: dict, pagina: int = 0,
                 localizacao_override: str | None = None,
                 f_wt_override: str | None = None) -> str:
     busca = config.get("busca", {})
+    formatos = config.get("formatos_candidatura", {})
     params = {
         "keywords": keyword,
-        "f_AL": "true",  # Candidatura simplificada / Easy Apply
         "start": str(pagina * 25),
     }
+    # Adiciona filtro Easy Apply apenas se configurado (default: sim)
+    if formatos.get("easy_apply", True) and not formatos.get("buscar_sem_easy_apply", False):
+        params["f_AL"] = "true"
     localizacao = localizacao_override or busca.get("localizacao", "Brasil")
     if localizacao:
         params["location"] = localizacao

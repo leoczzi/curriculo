@@ -524,8 +524,40 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict, dry_run: bool = Fa
         return "pulada"
 
     except VagaRedirecionada as e:
-        logger.info(f"Redirecionamento externo em {titulo}: {e.url_externa}")
-        _salvar_redirecionada(vaga, e.url_externa)
+        url_ext = e.url_externa
+        formatos = config.get("formatos_candidatura", {})
+        perfil = respostas._perfil or {}
+        if not perfil:
+            respostas._carregar()
+            perfil = respostas._perfil or {}
+
+        # Tenta handler específico antes de marcar como redirecionado
+        from .greenhouse import e_greenhouse, candidatar_greenhouse
+        from .gupy import e_gupy, candidatar_gupy
+
+        if formatos.get("greenhouse", True) and e_greenhouse(url_ext):
+            logger.info(f"  Detectado Greenhouse — tentando preencher: {url_ext}")
+            status = candidatar_greenhouse(page, url_ext, perfil, config, dry_run)
+            rastreamento.registrar(job_id, titulo, empresa, status)
+            if WEB_MODE:
+                write_web_msg({"type": "log",
+                               "message": f"Greenhouse ({status}): {titulo} @ {empresa}",
+                               "level": "info" if status == "enviada" else "warning"})
+            return status
+
+        if formatos.get("gupy", True) and e_gupy(url_ext):
+            logger.info(f"  Detectado Gupy — tentando preencher: {url_ext}")
+            status = candidatar_gupy(page, url_ext, perfil, config, dry_run)
+            rastreamento.registrar(job_id, titulo, empresa, status)
+            if WEB_MODE:
+                write_web_msg({"type": "log",
+                               "message": f"Gupy ({status}): {titulo} @ {empresa}",
+                               "level": "info" if status == "enviada" else "warning"})
+            return status
+
+        # ATS não suportado — salva link para processamento futuro
+        logger.info(f"Redirecionamento externo não suportado: {url_ext}")
+        _salvar_redirecionada(vaga, url_ext)
         rastreamento.registrar(job_id, titulo, empresa, "redirecionado")
         if WEB_MODE:
             write_web_msg({"type": "log",

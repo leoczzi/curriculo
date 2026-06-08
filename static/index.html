@@ -558,6 +558,39 @@ kbd{background:var(--g200);border-radius:3px;padding:1px 5px;font-family:monospa
 <section id="tab-config" class="tab-content">
 
   <div class="card">
+    <div class="card-title">Formatos de Candidatura</div>
+    <p style="font-size:13px;color:var(--g600);margin-bottom:14px">Além do Easy Apply nativo do LinkedIn, o bot pode preencher formulários externos quando a vaga redireciona para essas plataformas.</p>
+    <div class="grid3" style="margin-bottom:4px">
+      <div class="form-group">
+        <div class="toggle-row">
+          <label class="toggle"><input type="checkbox" id="cfg-fmt-easyapply" checked><span class="toggle-sl"></span></label>
+          <span>Easy Apply (LinkedIn)</span>
+        </div>
+      </div>
+      <div class="form-group">
+        <div class="toggle-row">
+          <label class="toggle"><input type="checkbox" id="cfg-fmt-greenhouse" checked><span class="toggle-sl"></span></label>
+          <span>Greenhouse</span>
+        </div>
+      </div>
+      <div class="form-group">
+        <div class="toggle-row">
+          <label class="toggle"><input type="checkbox" id="cfg-fmt-gupy" checked><span class="toggle-sl"></span></label>
+          <span>Gupy</span>
+        </div>
+      </div>
+    </div>
+    <div class="form-group" style="margin-bottom:0">
+      <div class="toggle-row">
+        <label class="toggle"><input type="checkbox" id="cfg-fmt-semfiltro"><span class="toggle-sl"></span></label>
+        <span>Buscar também vagas sem Easy Apply
+          <span class="tip"><span class="tip-icon">?</span><span class="tip-box">Remove o filtro Easy Apply da busca, trazendo também vagas com formulários externos (Greenhouse, Gupy, etc.). Aumenta o volume mas requer os handlers habilitados acima.</span></span>
+        </span>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
     <div class="card-title">Modalidade de Trabalho</div>
     <p style="font-size:13px;color:var(--g600);margin-bottom:16px">
       O bot busca em ordem: <strong>Remoto</strong> → <strong>Híbrido</strong> → <strong>Presencial</strong>.
@@ -1363,12 +1396,17 @@ function selectMode(m) {
 // ─── BUSCA ────────────────────────────────────────────────────────────────────
 async function loadBusca() {
   const d = await fetch('/api/config').then(r => r.json());
-  const b = d.busca || {}, c = d.candidatura || {}, co = d.comportamento || {}, mt = d.modo_trabalho || {};
+  const b = d.busca || {}, c = d.candidatura || {}, co = d.comportamento || {}, mt = d.modo_trabalho || {}, fc = d.formatos_candidatura || {};
   keywords = b.palavras_chave || []; renderTags();
   blacklist = b.palavras_blacklist || []; renderBlacklist();
   setVal('cfg-localizacao', b.localizacao || 'Brasil');
   setVal('cfg-data-pub', b.data_publicacao || 'semana');
   // Modalidade (aba Configurações)
+  // Formatos de candidatura
+  document.getElementById('cfg-fmt-easyapply').checked  = fc.easy_apply  !== false;
+  document.getElementById('cfg-fmt-greenhouse').checked = fc.greenhouse   !== false;
+  document.getElementById('cfg-fmt-gupy').checked       = fc.gupy         !== false;
+  document.getElementById('cfg-fmt-semfiltro').checked  = !!fc.buscar_sem_easy_apply;
   document.getElementById('cfg-remoto-mt').checked    = mt.remoto    !== false;
   document.getElementById('cfg-hibrido-mt').checked   = !!mt.hibrido;
   document.getElementById('cfg-presencial-mt').checked = !!mt.presencial;
@@ -1405,6 +1443,12 @@ async function saveConfig() {
   const d = await fetch('/api/config').then(r => r.json());
   const payload = {
     ...d,
+    formatos_candidatura: {
+      easy_apply:            document.getElementById('cfg-fmt-easyapply').checked,
+      greenhouse:            document.getElementById('cfg-fmt-greenhouse').checked,
+      gupy:                  document.getElementById('cfg-fmt-gupy').checked,
+      buscar_sem_easy_apply: document.getElementById('cfg-fmt-semfiltro').checked,
+    },
     modo_trabalho: {
       remoto:      document.getElementById('cfg-remoto-mt').checked,
       hibrido:     document.getElementById('cfg-hibrido-mt').checked,

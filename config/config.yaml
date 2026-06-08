@@ -43,3 +43,8 @@ modo_trabalho:
   presencial: false
   localizacao_fallback: São Paulo, SP, Brasil
   min_vagas_antes_fallback: 5
+formatos_candidatura:
+  easy_apply: true
+  greenhouse: true
+  gupy: true
+  buscar_sem_easy_apply: false
