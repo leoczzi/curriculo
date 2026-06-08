@@ -288,6 +288,14 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict, dry_run: bool = Fa
             rastreamento.registrar(job_id, titulo, empresa, "duplicada")
             return "duplicada"
 
+    # 3) Vaga exclusiva para grupo específico (PCD, mulheres, etc.) — pula sem abrir
+    from .busca import _e_vaga_exclusiva
+    padrao_excl = _e_vaga_exclusiva(titulo)
+    if padrao_excl:
+        logger.info(f"Pulando (vaga exclusiva — '{padrao_excl}'): {titulo} @ {empresa}")
+        rastreamento.registrar(job_id, titulo, empresa, "pulada")
+        return "pulada"
+
     logger.info(f"Candidatando: {titulo} @ {empresa}")
     # informa às mensagens de intervenção qual vaga está em andamento nesta thread
     atualizar_job_contexto(titulo, empresa)

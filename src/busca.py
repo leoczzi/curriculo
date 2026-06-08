@@ -52,6 +52,44 @@ def _extrair_job_id(url: str) -> str | None:
     return m.group(1) if m else None
 
 
+# Padrões que indicam vaga exclusiva para grupo específico (PCD, mulheres, etc.)
+# Verificados contra o título normalizado (sem acento, minúsculas).
+_PADROES_EXCLUSIVA = (
+    # PCD / deficiência
+    "exclusiva para pcd",
+    "exclusiva para pessoas com deficiencia",
+    "exclusivo para pcd",
+    "vaga exclusiva pcd",
+    "apenas pcd",
+    "somente pcd",
+    "so para pcd",
+    "for people with disabilities",
+    "disability exclusive",
+    "exclusive for pcd",
+    "exclusive pcd",
+    "pessoas com deficiencia",   # quando aparece entre parênteses no título
+    # Mulheres
+    "exclusiva para mulheres",
+    "exclusiva para mulher",
+    "exclusivo para mulheres",
+    "vaga para mulheres",
+    "vaga feminina",
+    "women only",
+    "for women",
+    "exclusive for women",
+    "exclusively for women",
+)
+
+
+def _e_vaga_exclusiva(titulo: str) -> str | None:
+    """Retorna o padrão encontrado se a vaga for exclusiva para grupo específico, senão None."""
+    t = normalizar_texto(titulo)
+    for padrao in _PADROES_EXCLUSIVA:
+        if padrao in t:
+            return padrao
+    return None
+
+
 def _dump_diagnostico(page: Page, nome: str) -> None:
     """Salva screenshot + HTML para análise posterior quando algo der errado."""
     try:
@@ -111,6 +149,12 @@ def _extrair_card(card) -> dict | None:
         emp_el = card.query_selector(SEL_EMPRESA)
         if emp_el:
             empresa = (emp_el.inner_text().strip().split("\n")[0]) or empresa
+
+        # Descarta vagas exclusivas para grupos específicos (PCD, mulheres, etc.)
+        padrao = _e_vaga_exclusiva(titulo)
+        if padrao:
+            logger.info(f"  Ignorada (vaga exclusiva '{padrao}'): {titulo}")
+            return None
 
         return {
             "job_id": job_id,
