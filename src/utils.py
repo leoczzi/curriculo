@@ -144,3 +144,26 @@ def _stdin_router() -> None:
 if WEB_MODE:
     _rt = threading.Thread(target=_stdin_router, daemon=True, name="stdin-router")
     _rt.start()
+
+
+# ── Contador de abas aguardando intervenção do usuário ────────────────────────
+# O scheduler usa isso para decidir quando abrir uma nova aba paralela.
+
+_interv_count = 0
+_interv_lock  = threading.Lock()
+
+
+def intervencao_iniciada() -> None:
+    global _interv_count
+    with _interv_lock:
+        _interv_count += 1
+
+
+def intervencao_finalizada() -> None:
+    global _interv_count
+    with _interv_lock:
+        _interv_count = max(0, _interv_count - 1)
+
+
+def abas_aguardando_intervencao() -> int:
+    return _interv_count

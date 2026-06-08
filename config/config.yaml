@@ -26,14 +26,14 @@ busca:
   nivel_senioridade: ''
 candidatura:
   max_por_execucao: 10
-  max_por_dia: 20
+  max_por_dia: 10
   modo: automatico
   max_paralelo: 5
 comportamento:
-  atraso_min: 1.5
-  atraso_max: 4
-  pausa_entre_vagas_min: 5
-  pausa_entre_vagas_max: 15
+  atraso_min: 3.0
+  atraso_max: 7.0
+  pausa_entre_vagas_min: 10
+  pausa_entre_vagas_max: 20
   digitar_devagar: true
   delay_por_caractere: 0.05
   aviso_sonoro_apos_puladas: 5

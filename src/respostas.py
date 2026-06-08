@@ -16,7 +16,7 @@ class PularVaga(BaseException):
     def __init__(self, marcar_como_candidatado: bool = False):
         self.marcar_como_candidatado = marcar_como_candidatado
 
-from .utils import normalizar_texto, WEB_MODE, write_web_msg, read_web_response
+from .utils import normalizar_texto, WEB_MODE, write_web_msg, read_web_response, intervencao_iniciada, intervencao_finalizada
 from . import matcher
 
 _write_lock = threading.Lock()   # serializa escritas em _respostas e no YAML
@@ -128,13 +128,17 @@ def _perguntar_usuario(
     pergunta: str, pergunta_norm: str, opcoes: list[str] | None, tipo: str
 ) -> str | None:
     if WEB_MODE:
-        write_web_msg({
-            "type": "intervention",
-            "question": pergunta,
-            "options": opcoes or [],
-            "field_type": tipo,
-        })
-        resp = read_web_response()
+        intervencao_iniciada()   # sinaliza ao scheduler: esta aba aguarda o usuário
+        try:
+            write_web_msg({
+                "type": "intervention",
+                "question": pergunta,
+                "options": opcoes or [],
+                "field_type": tipo,
+            })
+            resp = read_web_response()
+        finally:
+            intervencao_finalizada()  # aba voltou a trabalhar
         if resp.get("action") == "skip":
             raise PularVaga(marcar_como_candidatado=False)
         if resp.get("action") == "skip_applied":

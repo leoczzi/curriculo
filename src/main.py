@@ -18,7 +18,7 @@ BASE_DIR = Path(__file__).parent.parent
 sys.path.insert(0, str(BASE_DIR))
 
 from src.utils import configurar_logging, aguardar, WEB_MODE, write_web_msg
-from src.utils import register_tab, unregister_tab, set_tab_context
+from src.utils import register_tab, unregister_tab, set_tab_context, abas_aguardando_intervencao
 from src.browser import criar_contexto, fechar as fechar_browser
 from src.login import garantir_login
 from src import rastreamento
@@ -98,7 +98,7 @@ def exibir_resumo(resultados: dict) -> None:
 
 def _worker_bg(vaga: dict, config: dict, dry_run: bool,
                storage_state: dict, results: dict, results_lock: threading.Lock) -> None:
-    """Roda em thread própria com browser headless e sessão copiada do principal."""
+    """Roda em thread própria com browser VISÍVEL — abre uma nova janela ao lado do principal."""
     from playwright.sync_api import sync_playwright
 
     tab_id = uuid.uuid4().hex[:8]
@@ -109,7 +109,7 @@ def _worker_bg(vaga: dict, config: dict, dry_run: bool,
     try:
         pw = sync_playwright().start()
         browser = pw.chromium.launch(
-            headless=True,
+            headless=False,   # visível — o usuário vê o que está acontecendo
             args=["--disable-blink-features=AutomationControlled"],
         )
         ctx = browser.new_context(
@@ -203,8 +203,15 @@ def _executar_paralelo(pw_main, context_main, page_main,
         if not job1_alive and not active_bg and (vaga_idx >= len(vagas) or done >= limite):
             break
 
-        # Abre nova aba background se houver capacidade
-        if total_active < max_paralelo and vaga_idx < len(vagas) and done < limite:
+        # Abre nova janela APENAS quando alguma aba está aguardando resposta do usuário
+        aguardando = abas_aguardando_intervencao()
+        pode_abrir = (
+            aguardando > 0                  # só abre quando há intervenção pendente
+            and total_active < max_paralelo # respeita o limite de abas simultâneas
+            and vaga_idx < len(vagas)
+            and done < limite
+        )
+        if pode_abrir:
             vaga = vagas[vaga_idx]
             vaga_idx += 1
             t = threading.Thread(
@@ -215,7 +222,10 @@ def _executar_paralelo(pw_main, context_main, page_main,
             )
             t.start()
             active_bg.append(t)
-            logger.info(f"Aba background iniciada: {vaga['titulo'][:40]} @ {vaga['empresa']}")
+            logger.info(
+                f"Nova janela aberta ({aguardando} aba(s) aguardando resposta): "
+                f"{vaga['titulo'][:40]} @ {vaga['empresa']}"
+            )
         else:
             time.sleep(0.4)
 
