@@ -35,13 +35,14 @@ def _gravar(fila: list) -> None:
         yaml.dump(fila, f, allow_unicode=True, default_flow_style=False, sort_keys=False)
 
 
-def adicionar(vaga: dict, motivo: str = "fora dos termos de busca") -> bool:
+def adicionar(vaga: dict, motivo: str = "fora dos termos de busca",
+              url_externa: str | None = None) -> bool:
     """Adiciona vaga à fila como 'pendente'. Retorna False se já existe."""
     with _lock:
         fila = _ler()
         if any(str(e["job_id"]) == str(vaga["job_id"]) for e in fila):
             return False
-        fila.append({
+        entry = {
             "job_id":          str(vaga["job_id"]),
             "titulo":          vaga["titulo"],
             "empresa":         vaga["empresa"],
@@ -49,7 +50,10 @@ def adicionar(vaga: dict, motivo: str = "fora dos termos de busca") -> bool:
             "status":          "pendente",
             "data_adicionado": str(date.today()),
             "motivo":          motivo,
-        })
+        }
+        if url_externa:
+            entry["url_externa"] = url_externa
+        fila.append(entry)
         _gravar(fila)
     logger.info(f"Fila: '{vaga['titulo']}' adicionada ({motivo})")
     return True

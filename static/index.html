@@ -438,6 +438,7 @@ kbd{background:var(--g200);border-radius:3px;padding:1px 5px;font-family:monospa
     <div id="fila-dec-titulo" class="fila-dec-titulo"></div>
     <div id="fila-dec-meta" class="fila-dec-meta"></div>
     <a id="fila-dec-link" href="#" target="_blank" class="fila-dec-link">Abrir no LinkedIn</a>
+    <a id="fila-dec-link-ext" href="#" target="_blank" class="fila-dec-link" style="display:none;color:var(--orange)">&#8594; Abrir site externo (ATS)</a>
     <div class="fila-dec-btns">
       <button id="fila-btn-sim" class="fila-btn-sim" onclick="filaQuickSim()">SIM</button>
       <button id="fila-btn-nao" class="fila-btn-nao" onclick="filaQuickNao()">NÃO</button>
@@ -1095,6 +1096,13 @@ function _atualizarPainelDecisao() {
   document.getElementById('fila-dec-titulo').textContent = item.titulo;
   document.getElementById('fila-dec-meta').textContent = item.empresa + (item.motivo ? ' · ' + item.motivo : '');
   document.getElementById('fila-dec-link').href = item.url || '#';
+  const extLink = document.getElementById('fila-dec-link-ext');
+  if (item.url_externa) {
+    extLink.href = item.url_externa;
+    extLink.style.display = 'inline-block';
+  } else {
+    extLink.style.display = 'none';
+  }
   document.getElementById('fila-dec-counter').textContent =
     `${_filaPendentes.length} pendente${_filaPendentes.length !== 1 ? 's' : ''}`;
 }
@@ -1193,7 +1201,10 @@ function _renderFilaFiltrada() {
     _filaFiltrados.forEach(item => {
       const tr = document.createElement('tr');
       tr.innerHTML = `
-        <td><a href="${escHtml(item.url)}" target="_blank" style="color:var(--blue);text-decoration:none;font-weight:500">${escHtml(item.titulo)}</a></td>
+        <td>
+          <a href="${escHtml(item.url)}" target="_blank" style="color:var(--blue);text-decoration:none;font-weight:500">${escHtml(item.titulo)}</a>
+          ${item.url_externa ? `<br><a href="${escHtml(item.url_externa)}" target="_blank" style="font-size:11px;color:var(--orange);text-decoration:none" title="Site externo do ATS">&#8594; ${escHtml(item.url_externa.length > 55 ? item.url_externa.slice(0,52)+'...' : item.url_externa)}</a>` : ''}
+        </td>
         <td>${escHtml(item.empresa)}</td>
         <td style="white-space:nowrap;font-size:12px">${escHtml(item.data_adicionado||'')}</td>
         <td style="font-size:12px;color:var(--g600)">${escHtml(item.motivo||'')}</td>
@@ -1221,7 +1232,10 @@ function _renderFilaFiltrada() {
       const tr = document.createElement('tr');
       tr.className = 'aprovado';
       tr.innerHTML = `
-        <td><a href="${escHtml(item.url)}" target="_blank" style="color:var(--green);text-decoration:none;font-weight:500">${escHtml(item.titulo)}</a></td>
+        <td>
+          <a href="${escHtml(item.url)}" target="_blank" style="color:var(--green);text-decoration:none;font-weight:500">${escHtml(item.titulo)}</a>
+          ${item.url_externa ? `<br><a href="${escHtml(item.url_externa)}" target="_blank" style="font-size:11px;color:var(--orange);text-decoration:none">&#8594; ${escHtml(item.url_externa.length > 55 ? item.url_externa.slice(0,52)+'...' : item.url_externa)}</a>` : ''}
+        </td>
         <td>${escHtml(item.empresa)}</td>
         <td style="white-space:nowrap;font-size:12px">${escHtml(item.data_adicionado||'')}</td>
         <td style="font-size:12px;color:var(--g600)">${escHtml(item.motivo||'')}</td>`;

@@ -555,14 +555,25 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict, dry_run: bool = Fa
                                "level": "info" if status == "enviada" else "warning"})
             return status
 
-        # ATS não suportado — salva link para processamento futuro
-        logger.info(f"Redirecionamento externo não suportado: {url_ext}")
-        _salvar_redirecionada(vaga, url_ext)
+        # ATS não suportado — adiciona à fila de aprovação com o link externo
+        try:
+            from urllib.parse import urlparse
+            dominio = urlparse(url_ext).netloc or url_ext[:40]
+        except Exception:
+            dominio = url_ext[:40]
+
+        motivo_fila = f"ATS externo: {dominio}"
+        from . import fila as fila_mod
+        adicionada = fila_mod.adicionar(vaga, motivo=motivo_fila, url_externa=url_ext)
+        _salvar_redirecionada(vaga, url_ext)   # mantém no redirecionados.yaml também
         rastreamento.registrar(job_id, titulo, empresa, "redirecionado")
         if WEB_MODE:
-            write_web_msg({"type": "log",
-                           "message": f"Link externo salvo: {titulo} @ {empresa}",
-                           "level": "warning"})
+            msg = (f"Adicionada à fila (ATS não configurado — {dominio}): {titulo} @ {empresa}"
+                   if adicionada else
+                   f"Link externo salvo: {titulo} @ {empresa}")
+            write_web_msg({"type": "log", "message": msg, "level": "warning"})
+            if adicionada:
+                write_web_msg({"type": "fila_atualizada", "contagem": fila_mod.contagem()})
         return "redirecionado"
 
     except ErroPreenchimento as e:
