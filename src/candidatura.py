@@ -322,8 +322,15 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict, dry_run: bool = Fa
             rastreamento.registrar(job_id, titulo, empresa, "duplicada")
             return "duplicada"
 
-    # 3) Vaga exclusiva para grupo específico (PCD, mulheres, etc.) — pula sem abrir
-    from .busca import _e_vaga_exclusiva
+    # 3) Blacklist e vaga exclusiva — pula sem abrir
+    from .busca import _e_vaga_exclusiva, _tem_palavra_blacklist
+    blacklist = config.get("busca", {}).get("palavras_blacklist", [])
+    bl_match = _tem_palavra_blacklist(titulo, blacklist)
+    if bl_match:
+        logger.info(f"Pulando (blacklist '{bl_match}'): {titulo} @ {empresa}")
+        rastreamento.registrar(job_id, titulo, empresa, "pulada")
+        return "pulada"
+
     padrao_excl = _e_vaga_exclusiva(titulo)
     if padrao_excl:
         logger.info(f"Pulando (vaga exclusiva — '{padrao_excl}'): {titulo} @ {empresa}")

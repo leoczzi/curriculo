@@ -378,6 +378,12 @@ kbd{background:var(--g200);border-radius:3px;padding:1px 5px;font-family:monospa
       </div>
       <div class="help">Cada termo é buscado separadamente com filtro Easy Apply.</div>
     </div>
+    <div class="form-group">
+      <label style="color:var(--red)">Palavras a evitar <span style="font-weight:400;text-transform:none;font-size:11px;color:var(--g600)">(Enter para adicionar — vagas com essas palavras no título são ignoradas)</span></label>
+      <div class="tags-wrap" id="blacklist-wrap" onclick="document.getElementById('blacklist-input').focus()" style="border-color:var(--g200)">
+        <input id="blacklist-input" placeholder="Ex: Junior, Pleno, Estágio" onkeydown="blacklistKeydown(event)" style="color:var(--red)">
+      </div>
+    </div>
   </div>
 
   <div class="card">
@@ -963,6 +969,31 @@ function tagKeydown(e) {
   if (e.key === 'Backspace' && !e.target.value && keywords.length) { keywords.pop(); renderTags(); }
 }
 
+// ─── BLACKLIST TAGS ───────────────────────────────────────────────────────────
+let blacklist = [];
+function renderBlacklist() {
+  const wrap = document.getElementById('blacklist-wrap');
+  const inp  = document.getElementById('blacklist-input');
+  wrap.querySelectorAll('.tag-bl').forEach(t => t.remove());
+  blacklist.forEach((w, i) => {
+    const t = document.createElement('div');
+    t.className = 'tag-bl';
+    t.style.cssText = 'display:flex;align-items:center;gap:5px;background:#fff0f0;color:var(--red);border-radius:20px;padding:4px 12px;font-size:13px;font-weight:500';
+    t.innerHTML = `${escHtml(w)}<button onclick="removeBlacklist(${i})" style="background:none;border:none;color:var(--red);font-size:15px;cursor:pointer;line-height:1;padding:0">&times;</button>`;
+    wrap.insertBefore(t, inp);
+  });
+}
+function removeBlacklist(i) { blacklist.splice(i,1); renderBlacklist(); }
+function blacklistKeydown(e) {
+  if (e.key === 'Enter' || e.key === ',') {
+    e.preventDefault();
+    const v = e.target.value.trim();
+    if (v && !blacklist.includes(v)) { blacklist.push(v); renderBlacklist(); }
+    e.target.value = '';
+  }
+  if (e.key === 'Backspace' && !e.target.value && blacklist.length) { blacklist.pop(); renderBlacklist(); }
+}
+
 // ─── MODO ─────────────────────────────────────────────────────────────────────
 let selectedMode = 'automatico';
 function selectMode(m) {
@@ -976,6 +1007,7 @@ async function loadBusca() {
   const d = await fetch('/api/config').then(r => r.json());
   const b = d.busca || {}, c = d.candidatura || {}, co = d.comportamento || {};
   keywords = b.palavras_chave || []; renderTags();
+  blacklist = b.palavras_blacklist || []; renderBlacklist();
   setVal('cfg-localizacao', b.localizacao || 'Brasil');
   setVal('cfg-data-pub', b.data_publicacao || 'semana');
   document.getElementById('cfg-remoto').checked = !!b.apenas_remoto;
@@ -995,7 +1027,7 @@ async function loadBusca() {
 }
 async function saveBusca() {
   const payload = {
-    busca: { palavras_chave: keywords, localizacao: getVal('cfg-localizacao'),
+    busca: { palavras_chave: keywords, palavras_blacklist: blacklist, localizacao: getVal('cfg-localizacao'),
              data_publicacao: getVal('cfg-data-pub'), apenas_remoto: document.getElementById('cfg-remoto').checked,
              nivel_senioridade: '' },
     candidatura: { max_por_execucao: +getVal('cfg-max-exec')||10, max_por_dia: +getVal('cfg-max-dia')||20, modo: selectedMode, max_paralelo: +(document.getElementById('exec-paralelo').value)||1 },

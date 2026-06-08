@@ -86,6 +86,15 @@ _PADROES_EXCLUSIVA = (
 _TOKENS_ESCOPO = {"cientista", "dados", "data", "scientist", "ciencia", "science", "ml", "analytics"}
 
 
+def _tem_palavra_blacklist(titulo: str, blacklist: list[str]) -> str | None:
+    """Retorna a palavra da blacklist encontrada no título, ou None."""
+    t = normalizar_texto(titulo)
+    for palavra in blacklist:
+        if normalizar_texto(palavra) in t:
+            return palavra
+    return None
+
+
 def _e_fora_dos_termos(titulo: str) -> bool:
     """True se o título não contém nenhum token de domínio de dados/ciência."""
     t = normalizar_texto(titulo)
@@ -185,6 +194,7 @@ def coletar_vagas(page: Page, config: dict) -> list[dict]:
     """
     busca = config.get("busca", {})
     palavras = busca.get("palavras_chave", [])
+    blacklist = busca.get("palavras_blacklist", [])
     vagas: dict[str, dict] = {}
     vistos_te: set[str] = set()  # chaves "empresa||titulo" já coletadas (dedup mesma função)
 
@@ -261,6 +271,12 @@ def coletar_vagas(page: Page, config: dict) -> list[dict]:
                     logger.debug(f"    ~ ignorada (duplicata): {vaga['titulo']} @ {vaga['empresa']}")
                     continue
                 vistos_te.add(chave_te)
+
+                # Blacklist — palavras que o usuário não quer ver no título
+                bl_match = _tem_palavra_blacklist(vaga["titulo"], blacklist)
+                if bl_match:
+                    logger.info(f"    x Blacklist '{bl_match}': {vaga['titulo']}")
+                    continue
 
                 # Vaga fora dos termos de busca → fila de aprovação, não processa agora
                 if _e_fora_dos_termos(vaga["titulo"]):
