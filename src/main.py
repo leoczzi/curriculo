@@ -24,7 +24,7 @@ from src.login import garantir_login
 from src import rastreamento
 from src import fila as fila_mod
 from src import busca as busca_mod
-from src.candidatura import candidatar_com_page, ContaBloqueada
+from src.candidatura import candidatar_com_page
 
 console = Console()
 STOP_FLAG = BASE_DIR / "data" / ".stop_flag"
@@ -280,7 +280,8 @@ def main() -> None:
     logger.info(f"Limite: {limite} candidaturas | Paralelo: {max_paralelo} aba(s)")
 
     pw = context = page = None
-    resultados = {"enviada": 0, "dry_run": 0, "pulada": 0, "ja_candidatado": 0, "redirecionado": 0, "duplicada": 0, "erro": 0}
+    resultados = {"enviada": 0, "dry_run": 0, "pulada": 0, "ja_candidatado": 0,
+                  "redirecionado": 0, "duplicada": 0, "ban_easy_apply": 0, "erro": 0}
     candidatadas = 0   # contador global de candidaturas enviadas nesta execução
 
     try:
@@ -363,15 +364,6 @@ def main() -> None:
 
             unregister_tab(tab_id)
 
-    except ContaBloqueada as e:
-        msg = (
-            f"CONTA RESTRITA pelo LinkedIn: {e}\n"
-            "Aguarde 24-48h sem usar o bot antes de tentar novamente."
-        )
-        logger.error(msg)
-        if WEB_MODE:
-            write_web_msg({"type": "log", "message": msg, "level": "error"})
-            write_web_msg({"type": "alerta_ban"})
     except KeyboardInterrupt:
         console.print("\n[yellow]Interrompido.[/yellow]")
     except Exception as e:

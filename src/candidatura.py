@@ -69,6 +69,19 @@ class ContaBloqueada(Exception):
     pass
 
 
+# Flag de sessão: quando True, pula o Easy Apply nativo mas continua tentando ATS externos
+_easy_apply_bloqueado: bool = False
+
+
+def bloquear_easy_apply() -> None:
+    global _easy_apply_bloqueado
+    _easy_apply_bloqueado = True
+
+
+def easy_apply_esta_bloqueado() -> bool:
+    return _easy_apply_bloqueado
+
+
 # Frases que o LinkedIn exibe quando a conta está restrita e rejeita dados corretos
 _FRASES_BAN = (
     "insira um nome valido",
@@ -387,6 +400,18 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict, dry_run: bool = Fa
         try:
             page.wait_for_selector(SEL_MODAL, timeout=10000)
             logger.info("  Modal de candidatura aberto.")
+
+            # Se o Easy Apply foi bloqueado nesta sessão (restrição de conta),
+            # fecha o modal e pula — mas Greenhouse/Gupy continuam funcionando
+            if _easy_apply_bloqueado:
+                logger.warning("  Easy Apply bloqueado nesta sessão — pulando vaga.")
+                _fechar_modal(page)
+                rastreamento.registrar(job_id, titulo, empresa, "pulada")
+                if WEB_MODE:
+                    write_web_msg({"type": "log",
+                                   "message": f"Easy Apply bloqueado — pulando: {titulo}",
+                                   "level": "warning"})
+                return "pulada"
         except Exception:
             _dump_erro(page, f"sem_modal_{job_id}")
             raise VagaRedirecionada(page.url)   # page.url já é o link externo
@@ -501,8 +526,22 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict, dry_run: bool = Fa
         rastreamento.registrar(job_id, titulo, empresa, "erro")
         return "erro"
 
-    except ContaBloqueada:
-        raise   # propaga até main.py para parar tudo
+    except ContaBloqueada as e:
+        # Desativa Easy Apply para o resto da sessão, mas NÃO para o bot inteiro
+        # (Greenhouse/Gupy podem ainda funcionar pois são externos ao LinkedIn)
+        bloquear_easy_apply()
+        msg = (f"Conta restrita pelo LinkedIn — Easy Apply desativado nesta sessão. "
+               f"Greenhouse/Gupy continuarão sendo tentados. ({e})")
+        logger.error(msg)
+        try:
+            _fechar_modal(page)
+        except Exception:
+            pass
+        rastreamento.registrar(job_id, titulo, empresa, "pulada")
+        if WEB_MODE:
+            write_web_msg({"type": "log", "message": msg, "level": "error"})
+            write_web_msg({"type": "alerta_ban"})
+        return "ban_easy_apply"
 
     except respostas.PularVaga as pv:
         _fechar_modal(page)

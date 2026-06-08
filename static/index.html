@@ -934,8 +934,8 @@ function clearLog() {
 
 function showResults(r) {
   const row = document.getElementById('results-row');
-  const map = {enviada:'res-enviada', dry_run:'res-dry', pulada:'res-pulada', ja_candidatado:'res-ja-cand', redirecionado:'res-redir', duplicada:'res-duplicada', erro:'res-erro'};
-  const labels = {enviada:'Enviadas', dry_run:'Simuladas', pulada:'Puladas', ja_candidatado:'Já candidatado', redirecionado:'Links externos', duplicada:'Duplicadas', erro:'Erros'};
+  const map = {enviada:'res-enviada', dry_run:'res-dry', pulada:'res-pulada', ja_candidatado:'res-ja-cand', redirecionado:'res-redir', duplicada:'res-duplicada', ban_easy_apply:'res-erro', erro:'res-erro'};
+  const labels = {enviada:'Enviadas', dry_run:'Simuladas', pulada:'Puladas', ja_candidatado:'Já candidatado', redirecionado:'Links externos', duplicada:'Duplicadas', ban_easy_apply:'Easy Apply bloqueado', erro:'Erros'};
   row.innerHTML = Object.entries(r).map(([k,v]) =>
     `<span class="res-badge ${map[k]||'res-pulada'}">${labels[k]||k}: ${v}</span>`
   ).join('');
