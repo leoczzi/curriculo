@@ -198,6 +198,13 @@ tbody tr:hover td input{background:var(--g100)}
 @keyframes ti{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
 
 .hint{background:#fffbeb;border:1px solid #fde68a;border-radius:6px;padding:11px 14px;font-size:13px;color:#92400e;margin-bottom:16px}
+/* Tooltip de ícone */
+.tip{position:relative;display:inline-flex;align-items:center;margin-left:6px;vertical-align:middle}
+.tip-icon{width:15px;height:15px;border-radius:50%;background:var(--g400);color:#fff;font-size:9px;font-weight:800;display:inline-flex;align-items:center;justify-content:center;cursor:default;line-height:1;flex-shrink:0;transition:background .15s;user-select:none}
+.tip:hover .tip-icon{background:var(--blue)}
+.tip-box{display:none;position:absolute;bottom:calc(100% + 8px);left:50%;transform:translateX(-50%);background:var(--g800);color:#fff;font-size:12px;line-height:1.55;border-radius:6px;padding:9px 13px;width:280px;z-index:9999;white-space:normal;box-shadow:0 4px 16px rgba(0,0,0,.25);pointer-events:none}
+.tip-box::after{content:'';position:absolute;top:100%;left:50%;transform:translateX(-50%);border:5px solid transparent;border-top-color:var(--g800)}
+.tip:hover .tip-box{display:block}
 .interv-badge{background:var(--orange);color:#fff;border-radius:20px;padding:3px 10px;font-size:12px;font-weight:700}
 .ov-job-tag{font-size:13px;font-weight:600;color:var(--blue);background:var(--blue-lt);border-radius:20px;padding:4px 12px;display:inline-block}
 /* Fila de aprovação */
@@ -235,7 +242,6 @@ tbody tr:hover td input{background:var(--g100)}
 .fila-btn-sim:active{transform:translateY(0)}
 .fila-btn-nao{background:transparent;border:2px solid var(--red);color:var(--red);border-radius:8px;padding:14px 40px;font-size:18px;font-weight:700;cursor:pointer;font-family:inherit;transition:background .15s}
 .fila-btn-nao:hover{background:#fff0f0}
-.fila-dec-kbd{font-size:11px;color:var(--g400)}
 kbd{background:var(--g200);border-radius:3px;padding:1px 5px;font-family:monospace;font-size:11px;color:var(--g800)}
 </style>
 </head>
@@ -321,7 +327,7 @@ kbd{background:var(--g200);border-radius:3px;padding:1px 5px;font-family:monospa
       <button id="fila-btn-sim" class="fila-btn-sim" onclick="filaQuickSim()">SIM</button>
       <button id="fila-btn-nao" class="fila-btn-nao" onclick="filaQuickNao()">NÃO</button>
     </div>
-    <div class="fila-dec-kbd">Atalhos: <kbd>S</kbd> = SIM &nbsp; <kbd>N</kbd> = NÃO</div>
+    <span class="tip" style="margin-top:4px"><span class="tip-icon">?</span><span class="tip-box">Atalhos de teclado (quando a aba Fila está ativa):<br><kbd style="background:#444;border-radius:3px;padding:1px 6px">S</kbd> = SIM &nbsp; <kbd style="background:#444;border-radius:3px;padding:1px 6px">N</kbd> = NÃO</span></span>
   </div>
 
   <!-- Tabela completa -->
@@ -329,7 +335,7 @@ kbd{background:var(--g200);border-radius:3px;padding:1px 5px;font-family:monospa
     <div class="card-title">Todas as vagas na fila</div>
     <div class="fila-actions">
       <button id="btn-revisar" class="btn-revisar" onclick="filaRevisar()" title="Aprova automaticamente as vagas aderentes às palavras-chave">Revisar</button>
-      <select id="fila-filtro-motivo" onchange="filaAplicarFiltro()" style="padding:7px 10px;border:1.5px solid var(--g200);border-radius:6px;font-size:13px;font-family:inherit;color:var(--g800)">
+      <select id="fila-filtro-motivo" onchange="filaAplicarFiltro()" style="padding:7px 10px;border:1.5px solid var(--g200);border-radius:6px;font-size:13px;font-family:inherit;color:var(--g800);max-width:160px;text-overflow:ellipsis">
         <option value="">Todos os motivos</option>
       </select>
       <button id="btn-aprovar-all" class="btn-approve-all" onclick="filaAprovarTodas()">Aprovar Todas</button>
@@ -360,14 +366,17 @@ kbd{background:var(--g200);border-radius:3px;padding:1px 5px;font-family:monospa
   <div class="card">
     <div class="card-title">Palavras-chave</div>
     <div class="form-group">
-      <label>Termos de busca <span style="font-weight:400;text-transform:none;font-size:11px">(Enter para adicionar)</span></label>
+      <label>Termos de busca
+        <span class="tip"><span class="tip-icon">?</span><span class="tip-box">Cada termo é buscado separadamente no LinkedIn com filtro Easy Apply. Pressione Enter para adicionar um termo.</span></span>
+      </label>
       <div class="tags-wrap" id="tags-wrap" onclick="document.getElementById('tag-input').focus()">
         <input id="tag-input" placeholder="Ex: Senior Data Scientist" onkeydown="tagKeydown(event)">
       </div>
-      <div class="help">Cada termo é buscado separadamente com filtro Easy Apply.</div>
     </div>
     <div class="form-group">
-      <label style="color:var(--red)">Palavras a evitar <span style="font-weight:400;text-transform:none;font-size:11px;color:var(--g600)">(Enter para adicionar — vagas com essas palavras no título são ignoradas)</span></label>
+      <label style="color:var(--red)">Palavras a evitar
+        <span class="tip"><span class="tip-icon">?</span><span class="tip-box">Vagas cujo título contiver qualquer uma dessas palavras serão ignoradas automaticamente durante a busca. Pressione Enter para adicionar.</span></span>
+      </label>
       <div class="tags-wrap" id="blacklist-wrap" onclick="document.getElementById('blacklist-input').focus()" style="border-color:var(--g200)">
         <input id="blacklist-input" placeholder="Ex: Junior, Pleno, Estágio" onkeydown="blacklistKeydown(event)" style="color:var(--red)">
       </div>
@@ -462,7 +471,14 @@ kbd{background:var(--g200);border-radius:3px;padding:1px 5px;font-family:monospa
     <div class="card-title">Currículo (PDF)</div>
     <div id="file-ok" class="file-ok" style="display:none">
       <div class="fi">&#128196;</div>
-      <div class="fm"><strong>curriculo.pdf</strong><span id="file-size">–</span></div>
+      <div class="fm" style="flex:1">
+        <strong>curriculo.pdf</strong>
+        <span id="file-size" style="display:block"></span>
+      </div>
+      <button onclick="document.getElementById('file-input').click()"
+              style="background:transparent;border:1.5px solid var(--green);color:var(--green);border-radius:20px;padding:5px 14px;font-size:12px;font-weight:600;cursor:pointer;font-family:inherit;white-space:nowrap">
+        Trocar arquivo
+      </button>
     </div>
     <div id="upload-area" class="upload-area"
          onclick="document.getElementById('file-input').click()"
@@ -513,7 +529,9 @@ kbd{background:var(--g200);border-radius:3px;padding:1px 5px;font-family:monospa
 <section id="tab-respostas" class="tab-content">
   <div class="hint">O bot usa fuzzy match para encontrar a resposta certa. Quando não encontrar, pausa e abre um popup pedindo sua resposta — e salva automaticamente.</div>
   <div class="card">
-    <div class="card-title">Mapeamento de Respostas</div>
+    <div class="card-title">Mapeamento de Respostas
+      <span class="tip"><span class="tip-icon">?</span><span class="tip-box" style="left:auto;right:0;transform:none">O bot usa fuzzy match para encontrar a resposta certa. Quando não encontrar, pausa e abre um popup pedindo sua resposta — e salva automaticamente para as próximas vezes.</span></span>
+    </div>
     <div class="resp-toolbar">
       <input type="text" id="resp-search" placeholder="Filtrar perguntas..." oninput="filterRespostas()">
       <button class="btn btn-outline" onclick="addResposta()">+ Adicionar</button>
