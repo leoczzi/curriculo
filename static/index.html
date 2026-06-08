@@ -331,9 +331,9 @@ kbd{background:var(--g200);border-radius:3px;padding:1px 5px;font-family:monospa
     <span class="tip" style="margin-top:4px"><span class="tip-icon">?</span><span class="tip-box">Atalhos de teclado (quando a aba Fila está ativa):<br><kbd style="background:#444;border-radius:3px;padding:1px 6px">S</kbd> = SIM &nbsp; <kbd style="background:#444;border-radius:3px;padding:1px 6px">N</kbd> = NÃO</span></span>
   </div>
 
-  <!-- Tabela completa -->
+  <!-- Tabela completa: apenas pendentes -->
   <div class="card">
-    <div class="card-title">Todas as vagas na fila</div>
+    <div class="card-title">Aguardando decisão</div>
     <div class="fila-actions">
       <button id="btn-revisar" class="btn-revisar" onclick="filaRevisar()" title="Aprova automaticamente as vagas aderentes às palavras-chave">Revisar</button>
       <select id="fila-filtro-motivo" onchange="filaAplicarFiltro()" style="padding:7px 10px;border:1.5px solid var(--g200);border-radius:6px;font-size:13px;font-family:inherit;color:var(--g800);max-width:160px;text-overflow:ellipsis">
@@ -358,6 +358,34 @@ kbd{background:var(--g200);border-radius:3px;padding:1px 5px;font-family:monospa
         <tr><td colspan="6" class="fila-empty">Carregando...</td></tr>
       </tbody>
     </table>
+  </div>
+
+  <!-- Seção de aprovadas: só visibilidade, sem ações -->
+  <div class="card" id="card-aprovadas" style="margin-top:8px">
+    <div class="card-title" style="cursor:pointer;user-select:none" onclick="toggleAprovadas()">
+      Aprovadas — aguardando processamento
+      <span id="aprovadas-badge" class="fila-dec-counter" style="margin-left:8px"></span>
+      <span id="aprovadas-toggle-icon" style="float:right;font-size:13px;color:var(--g600)">▲ Ocultar</span>
+    </div>
+    <div id="aprovadas-body">
+      <p style="font-size:12px;color:var(--g600);margin-bottom:10px">
+        Vagas aprovadas por você que serão candidatadas no início da próxima execução.
+        Para remover uma daqui, clique em NÃO na fila acima antes de iniciar o bot.
+      </p>
+      <table class="fila-table">
+        <thead>
+          <tr>
+            <th>Vaga</th>
+            <th>Empresa</th>
+            <th>Data</th>
+            <th>Motivo</th>
+          </tr>
+        </thead>
+        <tbody id="aprovadas-tbody">
+          <tr><td colspan="4" class="fila-empty">Nenhuma aprovada ainda.</td></tr>
+        </tbody>
+      </table>
+    </div>
   </div>
 </section>
 
@@ -949,22 +977,31 @@ function filaAplicarFiltro() {
   _renderFilaFiltrada();
 }
 
+let _aprovadasVisiveis = true;
+
+function toggleAprovadas() {
+  _aprovadasVisiveis = !_aprovadasVisiveis;
+  document.getElementById('aprovadas-body').style.display = _aprovadasVisiveis ? '' : 'none';
+  document.getElementById('aprovadas-toggle-icon').textContent =
+    _aprovadasVisiveis ? '▲ Ocultar' : '▼ Mostrar';
+}
+
 function _renderFilaFiltrada() {
-  // Aplica filtro
+  // Separa pendentes e aprovadas
+  const todosPendentes = _filaTodos.filter(i => i.status === 'pendente');
+  const todasAprovadas = _filaTodos.filter(i => i.status === 'aprovado');
+
+  // Aplica filtro apenas nas pendentes
   _filaFiltrados = _filaFiltroAtivo
-    ? _filaTodos.filter(i => (i.motivo || '') === _filaFiltroAtivo)
-    : _filaTodos;
+    ? todosPendentes.filter(i => (i.motivo || '') === _filaFiltroAtivo)
+    : todosPendentes;
+  _filaPendentes = _filaFiltrados;
 
-  _filaPendentes = _filaFiltrados.filter(i => i.status === 'pendente');
-  const aprovadas = _filaFiltrados.filter(i => i.status === 'aprovado').length;
-  const totalPendentes = _filaTodos.filter(i => i.status === 'pendente').length;
-  const totalAprovadas = _filaTodos.filter(i => i.status === 'aprovado').length;
-
-  // Contadores
+  // Contador principal (só pendentes)
   const counts = document.getElementById('fila-counts');
   const sufixo = _filaFiltroAtivo ? ` (filtro: "${_filaFiltroAtivo}")` : '';
-  counts.textContent = `${totalPendentes} pendente${totalPendentes!==1?'s':''}, ${totalAprovadas} aprovada${totalAprovadas!==1?'s':''}${sufixo}`;
-  atualizarFilaBadge({pendente: totalPendentes, aprovado: totalAprovadas});
+  counts.textContent = `${_filaPendentes.length} pendente${_filaPendentes.length!==1?'s':''}${sufixo}`;
+  atualizarFilaBadge({pendente: todosPendentes.length, aprovado: todasAprovadas.length});
 
   // Botões condicionais
   const temFiltro = !!_filaFiltroAtivo;
@@ -973,36 +1010,53 @@ function _renderFilaFiltrada() {
   document.getElementById('btn-rejeitar-all').textContent =
     temFiltro ? 'Recusar Todas (Filtro)' : 'Recusar Todas';
 
-  // Painel de decisão rápida usa os pendentes do filtro
   _atualizarPainelDecisao();
 
-  // Tabela
+  // ── Tabela de pendentes ───────────────────────────────────────────────────
   const tbody = document.getElementById('fila-tbody');
   if (!_filaFiltrados.length) {
-    tbody.innerHTML = '<tr><td colspan="6" class="fila-empty">Nenhuma vaga na fila' +
+    tbody.innerHTML = '<tr><td colspan="6" class="fila-empty">Nenhuma vaga pendente' +
       (temFiltro ? ' com este filtro.' : '.') + '</td></tr>';
-    return;
+  } else {
+    tbody.innerHTML = '';
+    _filaFiltrados.forEach(item => {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
+        <td><a href="${escHtml(item.url)}" target="_blank" style="color:var(--blue);text-decoration:none;font-weight:500">${escHtml(item.titulo)}</a></td>
+        <td>${escHtml(item.empresa)}</td>
+        <td style="white-space:nowrap;font-size:12px">${escHtml(item.data_adicionado||'')}</td>
+        <td style="font-size:12px;color:var(--g600)">${escHtml(item.motivo||'')}</td>
+        <td><span style="color:var(--g600)">Pendente</span></td>
+        <td class="td-actions">
+          <button class="btn-sim" onclick="filaAprovar('${escHtml(item.job_id)}')">SIM</button>
+          <button class="btn-nao" onclick="filaRejeitar('${escHtml(item.job_id)}')">NÃO</button>
+        </td>`;
+      tbody.appendChild(tr);
+    });
   }
-  tbody.innerHTML = '';
-  _filaFiltrados.forEach(item => {
-    const tr = document.createElement('tr');
-    if (item.status === 'aprovado') tr.className = 'aprovado';
-    const statusLabel = item.status === 'aprovado'
-      ? '<span class="td-status">Aprovada</span>'
-      : '<span style="color:var(--g600)">Pendente</span>';
-    tr.innerHTML = `
-      <td><a href="${escHtml(item.url)}" target="_blank" style="color:var(--blue);text-decoration:none;font-weight:500">${escHtml(item.titulo)}</a></td>
-      <td>${escHtml(item.empresa)}</td>
-      <td style="white-space:nowrap;font-size:12px">${escHtml(item.data_adicionado||'')}</td>
-      <td style="font-size:12px;color:var(--g600)">${escHtml(item.motivo||'')}</td>
-      <td>${statusLabel}</td>
-      <td class="td-actions">
-        <button class="btn-sim" onclick="filaAprovar('${escHtml(item.job_id)}')"
-          ${item.status==='aprovado'?'disabled':''}>SIM</button>
-        <button class="btn-nao" onclick="filaRejeitar('${escHtml(item.job_id)}')">NÃO</button>
-      </td>`;
-    tbody.appendChild(tr);
-  });
+
+  // ── Tabela de aprovadas (só visibilidade) ─────────────────────────────────
+  const badge = document.getElementById('aprovadas-badge');
+  badge.textContent = todasAprovadas.length
+    ? `${todasAprovadas.length} vaga${todasAprovadas.length!==1?'s':''}`
+    : '';
+
+  const atbody = document.getElementById('aprovadas-tbody');
+  if (!todasAprovadas.length) {
+    atbody.innerHTML = '<tr><td colspan="4" class="fila-empty">Nenhuma aprovada ainda.</td></tr>';
+  } else {
+    atbody.innerHTML = '';
+    todasAprovadas.forEach(item => {
+      const tr = document.createElement('tr');
+      tr.className = 'aprovado';
+      tr.innerHTML = `
+        <td><a href="${escHtml(item.url)}" target="_blank" style="color:var(--green);text-decoration:none;font-weight:500">${escHtml(item.titulo)}</a></td>
+        <td>${escHtml(item.empresa)}</td>
+        <td style="white-space:nowrap;font-size:12px">${escHtml(item.data_adicionado||'')}</td>
+        <td style="font-size:12px;color:var(--g600)">${escHtml(item.motivo||'')}</td>`;
+      atbody.appendChild(tr);
+    });
+  }
 }
 
 function atualizarFilaBadge(contagem) {
