@@ -8,8 +8,13 @@ from rapidfuzz import process, fuzz
 class PularVaga(BaseException):
     """Sinaliza que o usuário quer pular a VAGA inteira (não só a pergunta).
     Herda de BaseException para não ser capturada pelos blocos
-    'except Exception' espalhados em candidatura.py."""
-    pass
+    'except Exception' espalhados em candidatura.py.
+
+    marcar_como_candidatado=True → registra 'ja_candidatado' no banco,
+    bloqueando a vaga permanentemente (não aparece em execuções futuras).
+    """
+    def __init__(self, marcar_como_candidatado: bool = False):
+        self.marcar_como_candidatado = marcar_como_candidatado
 
 from .utils import normalizar_texto, WEB_MODE, write_web_msg, read_web_response
 from . import matcher
@@ -131,7 +136,9 @@ def _perguntar_usuario(
         })
         resp = read_web_response()
         if resp.get("action") == "skip":
-            raise PularVaga()   # propaga até candidatar_com_page → fecha modal e registra "pulada"
+            raise PularVaga(marcar_como_candidatado=False)
+        if resp.get("action") == "skip_applied":
+            raise PularVaga(marcar_como_candidatado=True)
         resposta = resp.get("value", "").strip()
         if resposta:
             _salvar_resposta(pergunta_norm, resposta)

@@ -28,7 +28,7 @@ DB_PATH = BASE_DIR / "data" / "aplicadas.db"
 logger = logging.getLogger("bot_curriculo")
 
 # Status que contam como "candidatura realmente enviada" (para evitar duplicatas)
-STATUS_ENVIADOS = ("enviada",)
+STATUS_ENVIADOS = ("enviada", "ja_candidatado")
 
 _conn: sqlite3.Connection | None = None
 _db_lock = threading.Lock()   # protege acesso ao SQLite em modo multi-thread

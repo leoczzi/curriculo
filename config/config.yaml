@@ -1,11 +1,12 @@
 busca:
   palavras_chave:
   - Cientista de Dados Sênior
+  - Especialista em Ciência de Dados
   - Senior Data Scientist
   - Specialist Data Scientist
-  - Especialista em Ciência de Dados
+  - Data Scientist
   localizacao: Brasil
-  data_publicacao: semana
+  data_publicacao: mes
   apenas_remoto: true
   nivel_senioridade: ''
 candidatura:

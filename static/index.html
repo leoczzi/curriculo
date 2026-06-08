@@ -151,6 +151,9 @@ tbody tr:hover td input{background:var(--g100)}
 .res-dry{background:#fffbeb;color:#92400e;border:1px solid #fde68a}
 .res-pulada{background:var(--g100);color:var(--g600);border:1px solid var(--g200)}
 .res-duplicada{background:#faf5ff;color:#7e22ce;border:1px solid #e9d5ff}
+.res-ja-cand{background:#ecfeff;color:#0e7490;border:1px solid #a5f3fc}
+.btn-skip-applied{background:transparent;border:1.5px solid var(--orange);color:var(--orange);padding:8px 14px;border-radius:20px;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit;transition:all .15s}
+.btn-skip-applied:hover{background:#fff7ed}
 .res-erro{background:#fff0f0;color:var(--red);border:1px solid #fcc}
 
 /* ── OVERLAYS ──────────────────────────────────── */
@@ -450,7 +453,8 @@ tbody tr:hover td input{background:var(--g100)}
       <input type="text" id="interv-input" placeholder="Digite aqui (ou selecione uma opção acima)..." onkeydown="if(event.key==='Enter')sendIntervention()">
     </div>
     <div class="ov-btns">
-      <button class="btn btn-ghost" onclick="skipIntervention()">Pular esta vaga</button>
+      <button class="btn btn-ghost" onclick="skipIntervention(false)" title="Pula agora, mas pode aparecer de novo">Pular</button>
+      <button class="btn btn-skip-applied" onclick="skipIntervention(true)" title="Registra como já candidatado — não aparece mais">Já me candidatei</button>
       <button class="btn btn-primary" onclick="sendIntervention()">Confirmar resposta</button>
     </div>
   </div>
@@ -565,8 +569,8 @@ function clearLog() {
 
 function showResults(r) {
   const row = document.getElementById('results-row');
-  const map = {enviada:'res-enviada', dry_run:'res-dry', pulada:'res-pulada', duplicada:'res-duplicada', erro:'res-erro'};
-  const labels = {enviada:'Enviadas', dry_run:'Simuladas', pulada:'Puladas', duplicada:'Duplicadas', erro:'Erros'};
+  const map = {enviada:'res-enviada', dry_run:'res-dry', pulada:'res-pulada', ja_candidatado:'res-ja-cand', duplicada:'res-duplicada', erro:'res-erro'};
+  const labels = {enviada:'Enviadas', dry_run:'Simuladas', pulada:'Puladas', ja_candidatado:'Já candidatado', duplicada:'Duplicadas', erro:'Erros'};
   row.innerHTML = Object.entries(r).map(([k,v]) =>
     `<span class="res-badge ${map[k]||'res-pulada'}">${labels[k]||k}: ${v}</span>`
   ).join('');
@@ -684,11 +688,15 @@ function sendIntervention() {
   }
 }
 
-function skipIntervention() {
+function skipIntervention(markApplied = false) {
   const msg = _interventionQueue.shift();
-  sendWS({type: 'response', tab_id: msg.tab_id, action: 'skip'});
+  const action = markApplied ? 'skip_applied' : 'skip';
+  sendWS({type: 'response', tab_id: msg.tab_id, action});
   document.getElementById('interv-overlay').classList.add('hidden');
-  appendLog(`[${msg.job_titulo || '?'}] Vaga pulada.`, 'warning');
+  const logMsg = markApplied
+    ? `[${msg.job_titulo || '?'}] Marcada como "Já me candidatei" — não aparecerá mais.`
+    : `[${msg.job_titulo || '?'}] Vaga pulada.`;
+  appendLog(logMsg, 'warning');
   _updateIntervBadge();
   _intervShowing = false;
   if (_interventionQueue.length > 0) {

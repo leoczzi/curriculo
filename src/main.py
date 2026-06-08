@@ -78,8 +78,8 @@ def exibir_resumo(resultados: dict) -> None:
     table.add_column("Status", style="cyan")
     table.add_column("Quantidade", justify="right", style="bold")
     for status, qtd in resultados.items():
-        cor = {"enviada": "green", "dry_run": "yellow",
-               "pulada": "dim", "duplicada": "magenta", "erro": "red"}.get(status, "white")
+        cor = {"enviada": "green", "dry_run": "yellow", "pulada": "dim",
+               "ja_candidatado": "cyan", "duplicada": "magenta", "erro": "red"}.get(status, "white")
         table.add_row(f"[{cor}]{status}[/{cor}]", str(qtd))
     console.print(table)
     historico = rastreamento.listar(10)
@@ -268,7 +268,7 @@ def main() -> None:
     logger.info(f"Limite: {limite} candidaturas | Paralelo: {max_paralelo} aba(s)")
 
     pw = context = page = None
-    resultados = {"enviada": 0, "dry_run": 0, "pulada": 0, "duplicada": 0, "erro": 0}
+    resultados = {"enviada": 0, "dry_run": 0, "pulada": 0, "ja_candidatado": 0, "duplicada": 0, "erro": 0}
 
     try:
         pw, context, page = criar_contexto()

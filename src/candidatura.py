@@ -368,16 +368,19 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict, dry_run: bool = Fa
         rastreamento.registrar(job_id, titulo, empresa, "erro")
         return "erro"
 
-    except respostas.PularVaga:
-        # Usuário clicou "Pular esta vaga" no popup de intervenção — cancela a candidatura
-        logger.info(f"Usuário pulou a vaga durante intervenção: {titulo} @ {empresa}")
+    except respostas.PularVaga as pv:
         _fechar_modal(page)
-        rastreamento.registrar(job_id, titulo, empresa, "pulada")
+        if pv.marcar_como_candidatado:
+            status_reg = "ja_candidatado"
+            msg = f"Marcada como 'já candidatado' (não aparecerá mais): {titulo} @ {empresa}"
+        else:
+            status_reg = "pulada"
+            msg = f"Vaga pulada pelo usuário: {titulo} @ {empresa}"
+        logger.info(msg)
+        rastreamento.registrar(job_id, titulo, empresa, status_reg)
         if WEB_MODE:
-            write_web_msg({"type": "log",
-                           "message": f"Vaga pulada pelo usuário: {titulo} @ {empresa}",
-                           "level": "warning"})
-        return "pulada"
+            write_web_msg({"type": "log", "message": msg, "level": "warning"})
+        return status_reg
 
     except VagaNaoEasyApply as e:
         logger.info(f"Pulando (não é Easy Apply): {e}")
