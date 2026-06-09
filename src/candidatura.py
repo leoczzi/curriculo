@@ -689,51 +689,68 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict,
 
 def _tentar_botao_apply_externo(page: Page) -> str | None:
     """
-    Para vagas que NÃO têm Easy Apply mas têm um botão 'Apply' normal
-    (ex: Greenhouse postado como vaga regular no LinkedIn).
-    Tenta encontrar e clicar o botão, retorna a URL para onde redirecionou.
+    Para vagas sem Easy Apply que têm botão 'Candidatar-se ↗' externo.
+    Estratégia 1: lê href do botão sem clicar (mais confiável).
+    Estratégia 2: procura links de ATS conhecidos na página.
+    Estratégia 3: clica e detecta nova aba ou redirect.
     """
-    # Seletores de botão "Apply" genérico (não Easy Apply)
-    SELS_APPLY = (
+    ATS_DOMAINS = ("greenhouse.io", "gupy.io", "lever.co", "workday.com",
+                   "smartrecruiters.com", "taleo.net", "icims.com",
+                   "breezy.hr", "recruitee.com", "bamboohr.com")
+
+    # Seletores do botão de candidatura externo (PT + EN)
+    SELS = (
         "a.jobs-apply-button",
         "button.jobs-apply-button",
         ".jobs-apply-button--top-card a",
         ".jobs-apply-button--top-card button",
         "a[data-tracking-control-name*='apply']",
-        "button[aria-label*='Apply']",
+        "a[aria-label*='Candidatar']",
+        "button[aria-label*='Candidatar']",
         "a[aria-label*='Apply']",
+        "button[aria-label*='Apply']",
     )
+
     try:
-        for sel in SELS_APPLY:
+        # Estratégia 1: lê href diretamente sem clicar
+        for sel in SELS:
             btn = page.query_selector(sel)
             if btn and btn.is_visible():
-                url_antes = page.url
-                btn.click()
-                time.sleep(3)
-                url_depois = page.url
-                # Verificar se abriu em nova aba
-                pages = page.context.pages
-                if len(pages) > 1:
-                    nova = [p for p in pages if p != page][-1]
-                    url = nova.url
-                    nova.close()
-                    if "linkedin.com" not in url:
-                        return url
-                # Verificar se a própria página navegou para external
-                if url_depois != url_antes and "linkedin.com" not in url_depois:
-                    return url_depois
-                break
-        # Tenta encontrar link direto para Greenhouse/Gupy na página
+                href = btn.get_attribute("href") or ""
+                if href and "linkedin.com" not in href and href.startswith("http"):
+                    logger.info(f"  Botão externo encontrado via href: {href[:60]}")
+                    return href
+
+        # Estratégia 2: procura links ATS conhecidos em qualquer lugar da página
         for a in page.query_selector_all("a[href]"):
             try:
                 href = a.get_attribute("href") or ""
-                if any(d in href for d in ("greenhouse.io", "gupy.io", "lever.co",
-                                           "workday.com", "smartrecruiters.com")):
+                if any(d in href for d in ATS_DOMAINS):
+                    logger.info(f"  Link ATS encontrado na página: {href[:60]}")
                     return href
             except Exception:
                 pass
+
+        # Estratégia 3: clica e detecta nova aba ou redirect
+        for sel in SELS:
+            btn = page.query_selector(sel)
+            if btn and btn.is_visible():
+                logger.info(f"  Clicando botão externo ({sel})...")
+                url_antes = page.url
+                with page.context.expect_page(timeout=5000) as nova_info:
+                    btn.click()
+                nova = nova_info.value
+                time.sleep(2)
+                url_nova = nova.url
+                nova.close()
+                if url_nova and "linkedin.com" not in url_nova:
+                    logger.info(f"  Nova aba aberta: {url_nova[:60]}")
+                    return url_nova
+                break
+
     except Exception as e:
         logger.debug(f"_tentar_botao_apply_externo: {e}")
+
     return None
 
 
