@@ -20,6 +20,8 @@ GUPY_DOMAINS = ("gupy.io", "vagas.com.br")
 SEL_BTN_CONTINUAR = (
     "button:has-text('Salvar e continuar')",
     "button:has-text('Save and continue')",
+    "button:has-text('Responder agora')",
+    "button:has-text('Answer now')",
     "button:has-text('Continuar')",
     "button:has-text('Avançar')",
     "button:has-text('Próximo')",
