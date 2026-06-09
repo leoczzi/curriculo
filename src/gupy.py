@@ -464,7 +464,7 @@ def _preencher_passo(page: Page, perfil: dict, config: dict, resp_mod) -> None:
         except Exception:
             pass
 
-    # Radio buttons
+    # Radio buttons — pula grupos que já têm seleção
     for group in page.query_selector_all("fieldset, [role='radiogroup']"):
         try:
             legend = group.query_selector("legend, [role='group'] label")
@@ -472,6 +472,14 @@ def _preencher_passo(page: Page, perfil: dict, config: dict, resp_mod) -> None:
             if not pergunta:
                 continue
             radios = group.query_selector_all("input[type='radio'], [role='radio']")
+            # Se já há um radio marcado, não precisa preencher
+            ja_marcado = any(
+                r.is_checked() if hasattr(r, 'is_checked') else
+                r.get_attribute("checked") or r.get_attribute("aria-checked") == "true"
+                for r in radios
+            )
+            if ja_marcado:
+                continue
             opcoes = []
             for r in radios:
                 rid = r.get_attribute("id") or ""
