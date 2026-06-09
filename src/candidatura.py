@@ -611,6 +611,36 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict,
         return status_reg
 
     except VagaNaoEasyApply as e:
+        # Em debug_mode, tenta botão externo antes de desistir
+        if debug_mode:
+            url_ext = _tentar_botao_apply_externo(page)
+            if url_ext:
+                # Reutiliza o handler de VagaRedirecionada com debug_mode
+                try:
+                    raise VagaRedirecionada(url_ext)
+                except VagaRedirecionada as vr:
+                    # replica o bloco do except VagaRedirecionada abaixo
+                    from .greenhouse import e_greenhouse, candidatar_greenhouse
+                    from .gupy import e_gupy, candidatar_gupy
+                    fmt = config.get("formatos_candidatura", {})
+                    prf = respostas._perfil or {}
+                    if fmt.get("greenhouse", True) and e_greenhouse(url_ext):
+                        st = candidatar_greenhouse(page, url_ext, prf, config, debug_mode=True)
+                        return st
+                    if fmt.get("gupy", True) and e_gupy(url_ext):
+                        st = candidatar_gupy(page, url_ext, prf, config, debug_mode=True)
+                        return st
+                    # ATS desconhecido: navega e mostra debug_review
+                    logger.info(f"  [DEBUG] ATS desconhecido, abrindo URL: {url_ext}")
+                    page.goto(url_ext, wait_until="domcontentloaded", timeout=30000)
+                    time.sleep(2)
+                    if WEB_MODE:
+                        write_web_msg({"type": "debug_review",
+                                       "vaga": {"titulo": titulo, "empresa": empresa,
+                                                "url": url_ext}})
+                        resp = read_web_response()
+                        return "pulada" if resp.get("action") == "skip" else "redirecionado"
+                    return "redirecionado"
         logger.info(f"Pulando (não é Easy Apply): {e}")
         if not debug_mode:
             _registrar(job_id, titulo, empresa, "pulada")
