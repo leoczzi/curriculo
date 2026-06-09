@@ -79,26 +79,31 @@ def candidatar_gupy(page: Page, url: str, perfil: dict,
         _fechar_popups(page)
 
         # ── 1b) Clica "Candidatar-se" na página da vaga (antes do formulário) ─
-        # Gupy mostra a vaga com botão no topo E no rodapé — precisamos clicar
-        # para entrar no fluxo de candidatura.
         _clicar_candidatar_gupy(page)
 
-        # ── 2) Verifica se precisa de login ───────────────────────────────────
-        if _requer_login(page):
-            logger.info("  Gupy: requer login — pedindo intervenção do usuário.")
-            if WEB_MODE:
-                write_web_msg({
-                    "type": "intervention",
-                    "question": (
-                        f"A vaga Gupy requer login no portal:\n{url}\n\n"
-                        "Faça login manualmente no navegador e clique 'Confirmar' "
-                        "para que o bot continue o preenchimento, ou 'Pular esta vaga'."
-                    ),
-                    "options": [], "field_type": "gupy_login",
-                })
-                resp = read_web_response()
-                if resp.get("action") in ("skip", "skip_applied"):
-                    return "pulada"
+        # Após clicar, o Gupy pode redirecionar para login
+        if _esta_na_pagina_login(page):
+            logou = _fazer_login_gupy(page, perfil, config)
+            if not logou:
+                return "pulada"
+            time.sleep(2)
+            _fechar_popups(page)
+            # Retorna à vaga e clica candidatar novamente
+            page.goto(url, wait_until="domcontentloaded", timeout=30000)
+            time.sleep(2)
+            _fechar_popups(page)
+            _clicar_candidatar_gupy(page)
+
+        # ── 2) Verifica e resolve login (automático via LinkedIn SSO ou email+senha) ─
+        if _esta_na_pagina_login(page):
+            logou = _fazer_login_gupy(page, perfil, config)
+            if not logou:
+                return "pulada"
+            time.sleep(2)
+            _fechar_popups(page)
+            # Pode ter mudado de URL após login — atualiza a página da vaga
+            if page.url != url and "gupy.io" in page.url:
+                page.goto(url, wait_until="domcontentloaded", timeout=30000)
                 time.sleep(2)
                 _fechar_popups(page)
 
@@ -228,6 +233,100 @@ def _fechar_popups(page: Page) -> None:
                     time.sleep(0.4)
             except Exception:
                 pass
+
+
+def _esta_na_pagina_login(page: Page) -> bool:
+    """Verifica se o bot caiu na página de login do Gupy."""
+    url = page.url
+    return "signin" in url or "login" in url or "entrar" in url
+
+
+def _fazer_login_gupy(page: Page, perfil: dict, config: dict) -> bool:
+    """
+    Tenta logar no Gupy. Ordem de prioridade:
+    1. LinkedIn SSO (usa sessão LinkedIn já autenticada — sem senha)
+    2. Email + Senha (se configurado em perfil.yaml > credenciais_ats > gupy)
+    3. Pede intervenção ao usuário
+    Retorna True se logou com sucesso.
+    """
+    logger.info("  Gupy: página de login detectada — tentando autenticar...")
+    _fechar_popups(page)
+
+    # ── Estratégia 1: LinkedIn SSO ─────────────────────────────────────────
+    try:
+        btn_li = page.query_selector("button:has-text('LinkedIn'), a:has-text('LinkedIn')")
+        if btn_li and btn_li.is_visible():
+            logger.info("  Gupy: tentando login via LinkedIn...")
+            btn_li.click()
+            # Aguarda redirect de volta ao Gupy (até 15s)
+            for _ in range(30):
+                time.sleep(0.5)
+                if not _esta_na_pagina_login(page) and "gupy.io" in page.url:
+                    logger.info(f"  Gupy: login LinkedIn OK. URL: {page.url}")
+                    _fechar_popups(page)
+                    return True
+            logger.info("  Gupy: LinkedIn SSO não concluiu em 15s.")
+    except Exception as e:
+        logger.debug(f"  Gupy: erro LinkedIn SSO: {e}")
+
+    # Volta para a página de login se o LinkedIn SSO falhou
+    if _esta_na_pagina_login(page) is False and "signin" not in page.url:
+        pass  # pode ter navegado para outra coisa, continua
+
+    # ── Estratégia 2: Email + Senha ────────────────────────────────────────
+    creds = perfil.get("credenciais_ats", {}).get("gupy", {})
+    email = creds.get("email", "") or perfil.get("email", "")
+    senha = creds.get("senha", "")
+
+    if email and senha:
+        logger.info("  Gupy: tentando login com email + senha...")
+        try:
+            # Garante que está na página de login
+            if not _esta_na_pagina_login(page):
+                page.go_back()
+                time.sleep(1)
+
+            inp_email = page.query_selector("input[type='email'], input[name*='email'], input[placeholder*='E-mail'], input[placeholder*='CPF']")
+            inp_senha = page.query_selector("input[type='password']")
+            btn_entrar = page.query_selector("button:has-text('Acessar conta'), button[type='submit']")
+
+            if inp_email and inp_senha and btn_entrar:
+                c = config.get("comportamento", {})
+                d = c.get("delay_por_caractere", 0.05)
+                inp_email.click(); inp_email.fill("")
+                inp_email.type(email, delay=int(d * 1000))
+                time.sleep(0.5)
+                inp_senha.click(); inp_senha.fill("")
+                inp_senha.type(senha, delay=int(d * 1000))
+                time.sleep(0.5)
+                btn_entrar.click()
+                for _ in range(20):
+                    time.sleep(0.5)
+                    if not _esta_na_pagina_login(page):
+                        logger.info("  Gupy: login email/senha OK.")
+                        _fechar_popups(page)
+                        return True
+        except Exception as e:
+            logger.debug(f"  Gupy: erro email/senha: {e}")
+
+    # ── Estratégia 3: Pede intervenção do usuário ──────────────────────────
+    logger.info("  Gupy: login automático falhou — pedindo intervenção.")
+    if WEB_MODE:
+        write_web_msg({
+            "type": "intervention",
+            "question": (
+                "O Gupy pediu login. Faça login manualmente no navegador "
+                "(use o botão LinkedIn para facilitar) e clique 'Confirmar' "
+                "para continuar, ou 'Pular esta vaga'."
+            ),
+            "options": [], "field_type": "gupy_login",
+        })
+        resp = read_web_response()
+        if resp.get("action") in ("skip", "skip_applied"):
+            return False
+        _fechar_popups(page)
+        return True  # usuário confirmou que logou
+    return False
 
 
 def _requer_login(page: Page) -> bool:
