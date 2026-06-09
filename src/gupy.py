@@ -235,6 +235,37 @@ def _fechar_popups(page: Page) -> None:
                 pass
 
 
+def _clicar_entrar_linkedin_oauth(page: Page) -> None:
+    """
+    Na página de OAuth do LinkedIn (após clicar 'LinkedIn' no Gupy),
+    as credenciais já vêm preenchidas — só precisa clicar 'Entrar'/'Autorizar'.
+    """
+    SELS = (
+        "button:has-text('Entrar')",
+        "button:has-text('Sign in')",
+        "button:has-text('Autorizar')",
+        "button:has-text('Authorize')",
+        "button:has-text('Allow')",
+        "button:has-text('Permitir')",
+        "button[type='submit']",
+        "#organic-div button[type='submit']",
+        ".sign-in-form__submit-button",
+    )
+    for _ in range(6):    # tenta até 3s (pode demorar a carregar)
+        for sel in SELS:
+            try:
+                btn = page.query_selector(sel)
+                if btn and btn.is_visible() and btn.is_enabled():
+                    if "linkedin.com" in page.url or "linkedin" in page.url.lower():
+                        logger.info(f"  LinkedIn OAuth: clicando '{btn.inner_text().strip()[:20]}'")
+                        btn.click()
+                        time.sleep(2)
+                        return
+            except Exception:
+                pass
+        time.sleep(0.5)
+
+
 def _esta_na_pagina_login(page: Page) -> bool:
     """Verifica se o bot caiu na página de login do Gupy."""
     url = page.url
@@ -256,12 +287,17 @@ def _fazer_login_gupy(page: Page, perfil: dict, config: dict) -> bool:
     try:
         btn_li = page.query_selector("button:has-text('LinkedIn'), a:has-text('LinkedIn')")
         if btn_li and btn_li.is_visible():
-            logger.info("  Gupy: tentando login via LinkedIn...")
+            logger.info("  Gupy: clicando botão LinkedIn...")
             btn_li.click()
+            time.sleep(3)
+
+            # LinkedIn OAuth: dados já preenchidos, só precisa clicar "Entrar"
+            _clicar_entrar_linkedin_oauth(page)
+
             # Aguarda redirect de volta ao Gupy (até 15s)
             for _ in range(30):
                 time.sleep(0.5)
-                if not _esta_na_pagina_login(page) and "gupy.io" in page.url:
+                if "gupy.io" in page.url and not _esta_na_pagina_login(page):
                     logger.info(f"  Gupy: login LinkedIn OK. URL: {page.url}")
                     _fechar_popups(page)
                     return True
