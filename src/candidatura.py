@@ -335,15 +335,15 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict,
     titulo = vaga["titulo"]
     empresa = vaga["empresa"]
 
-    # 1) Mesma vaga (mesmo job_id) já registrada
-    if rastreamento.ja_aplicou(job_id):
+    # 1) Mesma vaga (mesmo job_id) já registrada — ignorado em debug_mode
+    if not debug_mode and rastreamento.ja_aplicou(job_id):
         logger.info(f"Pulando (mesmo job_id já registrado): {titulo} @ {empresa}")
         return "pulada"
 
     # 2) (Opcional) Mesma função na mesma empresa já ENVIADA com outro job_id (repost).
     #    O sinal nativo do LinkedIn (passo 3, abaixo) é o principal; este é um reforço
     #    para reposts que o LinkedIn não marca. Configurável em config.yaml.
-    if config.get("anti_duplicata", {}).get("por_similaridade_titulo", True):
+    if not debug_mode and config.get("anti_duplicata", {}).get("por_similaridade_titulo", True):
         dup = rastreamento.ja_aplicou_semelhante(titulo, empresa)
         if dup:
             logger.info(
@@ -463,7 +463,9 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict,
                         print(f"\n[DEBUG] Pronto para enviar: {titulo} @ {empresa}")
                         r = input("Enviar? (s/N) > ").strip().lower()
                         status = _enviar_automatico(page, vaga, config) if r == "s" else "pulada"
-                    rastreamento.registrar(job_id, titulo, empresa, status)
+                    # debug_mode: só registra se realmente enviou (não polui o banco com testes)
+                    if status == "enviada":
+                        rastreamento.registrar(job_id, titulo, empresa, status)
                     return status
                 else:
                     status = _enviar_automatico(page, vaga, config)
