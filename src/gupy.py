@@ -429,6 +429,9 @@ def _preencher_passo(page: Page, perfil: dict, config: dict, resp_mod) -> None:
             label = _obter_label_gupy(page, inp)
             if not label:
                 continue
+            # Pula campos opcionais vazios
+            if "opcional" in label.lower() or "optional" in label.lower():
+                continue
             # Dados do perfil diretamente
             v = _valor_do_perfil(label, perfil)
             if not v:
@@ -447,6 +450,9 @@ def _preencher_passo(page: Page, perfil: dict, config: dict, resp_mod) -> None:
             if atual and atual not in ("", "Selecione", "Select"):
                 continue
             label = _obter_label_gupy(page, sel_el)
+            # Pula campos opcionais vazios — não precisa preencher
+            if "opcional" in label.lower() or "optional" in label.lower():
+                continue
             opcoes = [o.inner_text().strip()
                       for o in sel_el.query_selector_all("option")
                       if o.get_attribute("value")]
