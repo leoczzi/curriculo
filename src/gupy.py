@@ -7,6 +7,7 @@ import random
 import logging
 from pathlib import Path
 from playwright.sync_api import Page
+from src.utils import WEB_MODE, write_web_msg, read_web_response
 
 BASE_DIR = Path(__file__).parent.parent
 CURRICULO_PATH = BASE_DIR / "data" / "curriculo.pdf"
@@ -27,7 +28,8 @@ def e_gupy(url: str) -> bool:
 
 
 def candidatar_gupy(page: Page, url: str, perfil: dict,
-                    config: dict, dry_run: bool = False) -> str:
+                    config: dict, dry_run: bool = False,
+                    debug_mode: bool = False) -> str:
     """
     Tenta candidatar em vaga Gupy.
     Retorna: 'enviada', 'dry_run', 'pulada' (intervenção necessária) ou 'erro'.
@@ -91,6 +93,21 @@ def candidatar_gupy(page: Page, url: str, perfil: dict,
         if dry_run:
             logger.info("  Gupy [DRY-RUN]: NÃO enviado.")
             return "dry_run"
+
+        if debug_mode:
+            logger.info("  Gupy [DEBUG]: formulário pronto — aguardando aprovação.")
+            if WEB_MODE:
+                write_web_msg({
+                    "type": "debug_review",
+                    "vaga": {"titulo": url.split("/")[-1] or "Gupy", "empresa": "Gupy", "url": url},
+                })
+                resp = read_web_response()
+                if resp.get("action") == "skip":
+                    return "pulada"
+            else:
+                r = input("  [DEBUG] Enviar Gupy? (s/N) > ").strip().lower()
+                if r != "s":
+                    return "pulada"
 
         # Submissão
         time.sleep(random.uniform(1, 2))
