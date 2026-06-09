@@ -109,6 +109,8 @@ async def start_bot(request: Request):
         args.extend(["--max", str(int(data["max"]))])
     if data.get("paralelo") and int(data.get("paralelo", 1)) > 1:
         args.extend(["--paralelo", str(int(data["paralelo"]))])
+    if data.get("debug_url"):
+        args.extend(["--debug-url", data["debug_url"]])
 
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"] = "1"

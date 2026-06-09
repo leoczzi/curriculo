@@ -249,6 +249,8 @@ def main() -> None:
                         help='Busca apenas este termo')
     parser.add_argument("--paralelo", type=int, default=0, metavar="N",
                         help="Número de abas em paralelo (0 = usa o config)")
+    parser.add_argument("--debug-url", type=str, default="", metavar="URL",
+                        help="Debug: testa uma URL específica (preenche mas aguarda aprovação)")
     args = parser.parse_args()
 
     logger = configurar_logging()
@@ -282,11 +284,37 @@ def main() -> None:
     pw = context = page = None
     resultados = {"enviada": 0, "dry_run": 0, "pulada": 0, "ja_candidatado": 0,
                   "redirecionado": 0, "duplicada": 0, "ban_easy_apply": 0, "erro": 0}
-    candidatadas = 0   # contador global de candidaturas enviadas nesta execução
+    candidatadas = 0
 
     try:
         pw, context, page = criar_contexto()
         garantir_login(page)
+
+        # ── Modo debug: testa uma URL específica ──────────────────────────────
+        if args.debug_url:
+            import re as _re
+            m = _re.search(r'currentJobId=(\d+)|/jobs/view/(\d+)', args.debug_url)
+            job_id = (m.group(1) or m.group(2)) if m else "debug"
+            vaga_debug = {
+                "job_id": job_id,
+                "titulo": f"[DEBUG] job {job_id}",
+                "empresa": "Debug",
+                "url": f"https://www.linkedin.com/jobs/view/{job_id}/",
+            }
+            logger.info(f"Modo DEBUG: testando job_id={job_id}")
+            if WEB_MODE:
+                write_web_msg({"type": "log",
+                               "message": f"Debug: testando {vaga_debug['url']}",
+                               "level": "info"})
+            tab_id_d = uuid.uuid4().hex[:8]
+            set_tab_context(tab_id_d, register_tab(tab_id_d))
+            status = candidatar_com_page(page, vaga_debug, config,
+                                          dry_run=False, debug_mode=True)
+            unregister_tab(tab_id_d)
+            logger.info(f"Debug concluído: status={status}")
+            if WEB_MODE:
+                write_web_msg({"type": "done", "results": {status: 1}})
+            return   # encerra sem busca normal
 
         # ── Processa vagas aprovadas da fila primeiro ─────────────────────────
         aprovadas = fila_mod.listar(status="aprovado")

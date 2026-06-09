@@ -349,6 +349,19 @@ kbd{background:var(--g200);border-radius:3px;padding:1px 5px;font-family:monospa
         <button id="btn-start" class="btn btn-success" onclick="startBot()">&#9654; Iniciar</button>
         <button id="btn-stop" class="btn btn-stop-soft" onclick="stopBot()" disabled>&#9646;&#9646; Parar</button>
         <button id="btn-force" class="btn btn-force" onclick="forceStop()" disabled>&#9632; Forçar parada</button>
+        <button class="btn btn-ghost" onclick="toggleDebugPanel()" title="Testar preenchimento em uma URL específica">Debug URL</button>
+      </div>
+      <!-- Painel debug -->
+      <div id="debug-panel" style="display:none;margin-top:12px;padding:14px;background:var(--g100);border-radius:var(--r);border:1.5px dashed var(--g400)">
+        <div style="font-size:12px;font-weight:700;color:var(--g600);text-transform:uppercase;letter-spacing:.4px;margin-bottom:8px">
+          Modo Debug — Testar URL específica
+          <span class="tip"><span class="tip-icon">?</span><span class="tip-box">Preenche o formulário automaticamente mas NÃO envia — você precisa aprovar antes de enviar. Útil para testar Greenhouse, Gupy e outras integrações.</span></span>
+        </div>
+        <div style="display:flex;gap:8px">
+          <input type="text" id="debug-url-input" placeholder="https://www.linkedin.com/jobs/view/..." style="flex:1;padding:8px 12px;border:1.5px solid var(--g200);border-radius:6px;font-size:13px;font-family:inherit">
+          <button class="btn btn-primary" onclick="startDebug()" style="padding:8px 16px;font-size:13px;border-radius:6px">Executar</button>
+        </div>
+        <div style="font-size:11px;color:var(--g600);margin-top:6px">O bot preenche, para antes de enviar e pede sua confirmação.</div>
       </div>
     </div>
   </div>
@@ -795,6 +808,23 @@ kbd{background:var(--g200);border-radius:3px;padding:1px 5px;font-family:monospa
   </div>
 </div>
 
+<!-- ═══ OVERLAY: DEBUG REVIEW ═══ -->
+<div class="overlay hidden" id="debug-review-overlay">
+  <div class="ov-box" style="max-width:460px;border-top:4px solid var(--blue)">
+    <h2 style="margin-bottom:6px">Debug — Formulário preenchido</h2>
+    <p class="ov-sub">O formulário foi preenchido automaticamente. Revise no navegador e confirme para enviar, ou cancele.</p>
+    <div class="review-info" style="margin:16px 0">
+      <div class="ri-row"><span class="ri-lbl">Vaga</span><span class="ri-val" id="dbg-titulo">–</span></div>
+      <div class="ri-row"><span class="ri-lbl">Empresa</span><span class="ri-val" id="dbg-empresa">–</span></div>
+      <div class="ri-row"><span class="ri-lbl">Link</span><span class="ri-val"><a id="dbg-url" href="#" target="_blank" style="color:var(--blue)">Abrir no LinkedIn</a></span></div>
+    </div>
+    <div class="ov-btns">
+      <button class="btn btn-ghost" onclick="sendDebugReview('skip')">Cancelar (não enviar)</button>
+      <button class="btn btn-primary" onclick="sendDebugReview('send')">Confirmar e Enviar</button>
+    </div>
+  </div>
+</div>
+
 <!-- ═══ OVERLAY: BAN ═══ -->
 <div class="overlay hidden" id="ban-overlay">
   <div class="ov-box" style="max-width:460px;border-top:4px solid var(--red)">
@@ -895,6 +925,13 @@ function handleMsg(msg) {
     case 'alerta_ban':
       playBeep(5);
       document.getElementById('ban-overlay').classList.remove('hidden');
+      break;
+    case 'debug_review':
+      document.getElementById('dbg-titulo').textContent  = msg.vaga?.titulo  || '–';
+      document.getElementById('dbg-empresa').textContent = msg.vaga?.empresa || '–';
+      document.getElementById('dbg-url').href = msg.vaga?.url || '#';
+      document.getElementById('debug-review-overlay').classList.remove('hidden');
+      playBeep(2);
       break;
   }
 }
@@ -1303,6 +1340,37 @@ async function filaRejeitarTodas() {
     await renderFila();
     toast(`${r.count} vaga(s) recusadas.`);
   }
+}
+
+// ─── DEBUG URL ────────────────────────────────────────────────────────────────
+let _debugTabId = null;
+
+function toggleDebugPanel() {
+  const p = document.getElementById('debug-panel');
+  p.style.display = p.style.display === 'none' ? 'block' : 'none';
+}
+
+async function startDebug() {
+  const url = document.getElementById('debug-url-input').value.trim();
+  if (!url) { toast('Cole uma URL do LinkedIn.', false); return; }
+  clearLog();
+  appendLog(`Debug: testando ${url}`, 'info');
+  const r = await fetch('/api/start', {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ dry_run: false, max: 1, debug_url: url })
+  });
+  const d = await r.json();
+  if (d.error) { toast(d.error, false); return; }
+  document.getElementById('debug-panel').style.display = 'none';
+}
+
+function sendDebugReview(action) {
+  document.getElementById('debug-review-overlay').classList.add('hidden');
+  // O servidor sabe o tab_id do worker de debug via WS
+  sendWS({ type: 'response', action, tab_id: _debugTabId });
+  appendLog(action === 'send' ? 'Debug: enviando candidatura...' : 'Debug: cancelado.',
+            action === 'send' ? 'success' : 'warning');
 }
 
 // ─── RESTART ──────────────────────────────────────────────────────────────────

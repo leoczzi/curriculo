@@ -325,7 +325,8 @@ def candidatar(vaga: dict, config: dict, dry_run: bool = False) -> str:
     )
 
 
-def candidatar_com_page(page: Page, vaga: dict, config: dict, dry_run: bool = False) -> str:
+def candidatar_com_page(page: Page, vaga: dict, config: dict,
+                        dry_run: bool = False, debug_mode: bool = False) -> str:
     """
     Faz a candidatura completa para uma vaga com a page do Playwright.
     Retorna: 'enviada', 'pulada', 'dry_run', 'erro'
@@ -438,6 +439,26 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict, dry_run: bool = Fa
                     _fechar_modal(page)
                     rastreamento.registrar(job_id, titulo, empresa, "dry_run")
                     return "dry_run"
+                elif debug_mode:
+                    # Debug: formulário preenchido, aguarda aprovação manual do usuário
+                    logger.info(f"[DEBUG] Formulário pronto — aguardando aprovação.")
+                    if WEB_MODE:
+                        write_web_msg({
+                            "type": "debug_review",
+                            "vaga": {"titulo": titulo, "empresa": empresa, "url": vaga["url"]},
+                        })
+                        resp = read_web_response()
+                        if resp.get("action") == "skip":
+                            _fechar_modal(page)
+                            return "pulada"
+                        # Usuário aprovou — envia
+                        status = _enviar_automatico(page, vaga, config)
+                    else:
+                        print(f"\n[DEBUG] Pronto para enviar: {titulo} @ {empresa}")
+                        r = input("Enviar? (s/N) > ").strip().lower()
+                        status = _enviar_automatico(page, vaga, config) if r == "s" else "pulada"
+                    rastreamento.registrar(job_id, titulo, empresa, status)
+                    return status
                 else:
                     status = _enviar_automatico(page, vaga, config)
                     rastreamento.registrar(job_id, titulo, empresa, status)
