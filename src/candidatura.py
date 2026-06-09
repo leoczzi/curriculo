@@ -327,6 +327,9 @@ def candidatar(vaga: dict, config: dict, dry_run: bool = False) -> str:
 
 def candidatar_com_page(page: Page, vaga: dict, config: dict,
                         dry_run: bool = False, debug_mode: bool = False) -> str:
+    # Em debug_mode não poluímos o banco — helper local que ignora o registro
+    _registrar = (lambda *a, **kw: None) if debug_mode \
+                 else rastreamento.registrar
     """
     Faz a candidatura completa para uma vaga com a page do Playwright.
     Retorna: 'enviada', 'pulada', 'dry_run', 'erro'
@@ -350,7 +353,7 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict,
                 f"Pulando (DUPLICATA por similaridade — já enviei para '{dup['titulo']}' @ "
                 f"{dup['empresa']} em {dup['data']}, título {dup['score_titulo']}%): {titulo} @ {empresa}"
             )
-            rastreamento.registrar(job_id, titulo, empresa, "duplicada")
+            _registrar(job_id, titulo, empresa, "duplicada")
             return "duplicada"
 
     # 3) Blacklist e vaga exclusiva — pula sem abrir
@@ -359,13 +362,13 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict,
     bl_match = _tem_palavra_blacklist(titulo, blacklist)
     if bl_match:
         logger.info(f"Pulando (blacklist '{bl_match}'): {titulo} @ {empresa}")
-        rastreamento.registrar(job_id, titulo, empresa, "pulada")
+        _registrar(job_id, titulo, empresa, "pulada")
         return "pulada"
 
     padrao_excl = _e_vaga_exclusiva(titulo)
     if padrao_excl:
         logger.info(f"Pulando (vaga exclusiva — '{padrao_excl}'): {titulo} @ {empresa}")
-        rastreamento.registrar(job_id, titulo, empresa, "pulada")
+        _registrar(job_id, titulo, empresa, "pulada")
         return "pulada"
 
     logger.info(f"Candidatando: {titulo} @ {empresa}")
@@ -380,7 +383,7 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict,
         # 3) Sinal NATIVO do LinkedIn: a própria página diz se você já se candidatou.
         if _ja_candidatado(page):
             logger.info(f"Pulando (LinkedIn marca como JÁ CANDIDATADO): {titulo} @ {empresa}")
-            rastreamento.registrar(job_id, titulo, empresa, "duplicada")
+            _registrar(job_id, titulo, empresa, "duplicada")
             return "duplicada"
 
         # Localiza e clica no botão de candidatura simplificada (<a> na UI nova)
@@ -413,7 +416,7 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict,
             if _easy_apply_bloqueado:
                 logger.warning("  Easy Apply bloqueado nesta sessão — pulando vaga.")
                 _fechar_modal(page)
-                rastreamento.registrar(job_id, titulo, empresa, "pulada")
+                _registrar(job_id, titulo, empresa, "pulada")
                 if WEB_MODE:
                     write_web_msg({"type": "log",
                                    "message": f"Easy Apply bloqueado — pulando: {titulo}",
@@ -443,7 +446,7 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict,
                 if dry_run:
                     logger.info(f"[DRY-RUN] Preenchimento concluído — NÃO enviado.")
                     _fechar_modal(page)
-                    rastreamento.registrar(job_id, titulo, empresa, "dry_run")
+                    _registrar(job_id, titulo, empresa, "dry_run")
                     return "dry_run"
                 elif debug_mode:
                     # Debug: formulário preenchido, aguarda aprovação manual do usuário
@@ -465,11 +468,11 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict,
                         status = _enviar_automatico(page, vaga, config) if r == "s" else "pulada"
                     # debug_mode: só registra se realmente enviou (não polui o banco com testes)
                     if status == "enviada":
-                        rastreamento.registrar(job_id, titulo, empresa, status)
+                        _registrar(job_id, titulo, empresa, status)
                     return status
                 else:
                     status = _enviar_automatico(page, vaga, config)
-                    rastreamento.registrar(job_id, titulo, empresa, status)
+                    _registrar(job_id, titulo, empresa, status)
                     return status
 
             elif btn_revisar:
@@ -573,7 +576,7 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict,
 
         logger.warning(f"Atingiu limite de passos sem concluir: {titulo}")
         _fechar_modal(page)
-        rastreamento.registrar(job_id, titulo, empresa, "erro")
+        _registrar(job_id, titulo, empresa, "erro")
         return "erro"
 
     except ContaBloqueada as e:
@@ -587,7 +590,7 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict,
             _fechar_modal(page)
         except Exception:
             pass
-        rastreamento.registrar(job_id, titulo, empresa, "pulada")
+        _registrar(job_id, titulo, empresa, "pulada")
         if WEB_MODE:
             write_web_msg({"type": "log", "message": msg, "level": "error"})
             write_web_msg({"type": "alerta_ban"})
@@ -602,14 +605,15 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict,
             status_reg = "pulada"
             msg = f"Vaga pulada pelo usuário: {titulo} @ {empresa}"
         logger.info(msg)
-        rastreamento.registrar(job_id, titulo, empresa, status_reg)
+        _registrar(job_id, titulo, empresa, status_reg)
         if WEB_MODE:
             write_web_msg({"type": "log", "message": msg, "level": "warning"})
         return status_reg
 
     except VagaNaoEasyApply as e:
         logger.info(f"Pulando (não é Easy Apply): {e}")
-        rastreamento.registrar(job_id, titulo, empresa, "pulada")
+        if not debug_mode:
+            _registrar(job_id, titulo, empresa, "pulada")
         return "pulada"
 
     except VagaRedirecionada as e:
@@ -629,7 +633,7 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict,
             status = candidatar_greenhouse(page, url_ext, perfil, config,
                                             dry_run=dry_run if not debug_mode else False,
                                             debug_mode=debug_mode)
-            rastreamento.registrar(job_id, titulo, empresa, status)
+            _registrar(job_id, titulo, empresa, status)
             if WEB_MODE:
                 write_web_msg({"type": "log",
                                "message": f"Greenhouse ({status}): {titulo} @ {empresa}",
@@ -639,7 +643,7 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict,
         if formatos.get("gupy", True) and e_gupy(url_ext):
             logger.info(f"  Detectado Gupy — tentando preencher: {url_ext}")
             status = candidatar_gupy(page, url_ext, perfil, config, dry_run)
-            rastreamento.registrar(job_id, titulo, empresa, status)
+            _registrar(job_id, titulo, empresa, status)
             if WEB_MODE:
                 write_web_msg({"type": "log",
                                "message": f"Gupy ({status}): {titulo} @ {empresa}",
@@ -657,7 +661,7 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict,
         from . import fila as fila_mod
         adicionada = fila_mod.adicionar(vaga, motivo=motivo_fila, url_externa=url_ext)
         _salvar_redirecionada(vaga, url_ext)   # mantém no redirecionados.yaml também
-        rastreamento.registrar(job_id, titulo, empresa, "redirecionado")
+        _registrar(job_id, titulo, empresa, "redirecionado")
         if WEB_MODE:
             msg = (f"Adicionada à fila (ATS não configurado — {dominio}): {titulo} @ {empresa}"
                    if adicionada else
@@ -670,7 +674,7 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict,
     except ErroPreenchimento as e:
         logger.error(f"Erro de preenchimento em {titulo}: {e}")
         _fechar_modal(page)
-        rastreamento.registrar(job_id, titulo, empresa, "erro")
+        _registrar(job_id, titulo, empresa, "erro")
         return "erro"
 
     except Exception as e:
@@ -679,7 +683,7 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict,
             _fechar_modal(page)
         except Exception:
             pass
-        rastreamento.registrar(job_id, titulo, empresa, "erro")
+        _registrar(job_id, titulo, empresa, "erro")
         return "erro"
 
 
