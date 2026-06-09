@@ -156,9 +156,12 @@ def candidatar_gupy(page: Page, url: str, perfil: dict,
             # Detecta botão de continuar/avançar
             btn_cont = _encontrar_btn(page, SEL_BTN_CONTINUAR)
             if btn_cont:
-                logger.info(f"  Gupy: avançando passo {passos + 1} ({btn_cont.inner_text().strip()[:30]})")
+                txt_btn = btn_cont.inner_text().strip()[:30]
+                logger.info(f"  Gupy: avançando passo {passos + 1} ({txt_btn})")
                 btn_cont.click()
-                time.sleep(random.uniform(1.5, 2.5))
+                # Espera mais longa após "Responder agora" — perguntas carregam via AJAX
+                espera = 4.0 if "responder" in txt_btn.lower() else random.uniform(1.5, 2.5)
+                time.sleep(espera)
                 passos += 1
                 continue
 
@@ -493,69 +496,79 @@ def _preencher_passo(page: Page, perfil: dict, config: dict, resp_mod) -> None:
         except Exception:
             pass
 
-    # Radio buttons — abordagem 2: agrupados por name (Gupy perguntas da empresa)
+    # Radio buttons — abordagem 2: JavaScript abrangente (Gupy perguntas empresa)
+    # Funciona com qualquer estrutura React/HTML sem depender de fieldset/legend
     try:
-        grupos_por_name: dict = {}
-        for r in page.query_selector_all("input[type='radio']"):
-            try:
-                if not r.is_visible():
-                    continue
-                name = r.get_attribute("name") or r.get_attribute("id", "sem_name")
-                if name not in grupos_por_name:
-                    grupos_por_name[name] = []
-                grupos_por_name[name].append(r)
-            except Exception:
-                pass
-
-        for name, radios in grupos_por_name.items():
-            try:
-                # Pula se já tem seleção
-                if any(r.is_checked() for r in radios):
-                    continue
-                # Extrai a pergunta do DOM vizinho (texto antes do grupo de radios)
-                pergunta = radios[0].evaluate("""el => {
-                    let p = el.parentElement;
-                    for (let i = 0; i < 10 && p; i++, p = p.parentElement) {
-                        let sib = p.previousElementSibling;
-                        while (sib) {
-                            let t = sib.innerText ? sib.innerText.trim() : '';
-                            if (t.length > 5 && !sib.querySelector('input')) return t;
-                            sib = sib.previousElementSibling;
+        grupos = page.evaluate("""() => {
+            const map = {};
+            document.querySelectorAll("input[type='radio']").forEach(r => {
+                if (!r.offsetParent && !r.closest('[style*="visible"]')) return;
+                const name = r.name || r.id || 'g_' + Math.random();
+                if (!map[name]) map[name] = {radios: [], pergunta: ''};
+                // Texto da opção: label[for] → parentElement → closest label
+                let optText = '';
+                if (r.id) {
+                    const l = document.querySelector("label[for='" + r.id + "']");
+                    if (l) optText = l.innerText.trim();
+                }
+                if (!optText && r.parentElement) optText = r.parentElement.innerText.trim();
+                map[name].radios.push({id: r.id, value: r.value, checked: r.checked, optText});
+            });
+            // Para cada grupo, sobe o DOM até encontrar o texto da pergunta
+            Object.values(map).forEach(g => {
+                const first = document.getElementById(g.radios[0]?.id);
+                if (!first) return;
+                let p = first.parentElement;
+                for (let i = 0; i < 15 && p; i++, p = p.parentElement) {
+                    // Procura em irmãos anteriores
+                    let sib = p.previousElementSibling;
+                    while (sib) {
+                        const t = sib.innerText ? sib.innerText.trim() : '';
+                        if (t.length > 8 && !sib.querySelector('input,button')) {
+                            g.pergunta = t.slice(0, 200);
+                            return;
                         }
-                        let h = p.querySelector('p,h1,h2,h3,h4,h5,label:not([for]),span');
-                        if (h && h.innerText.trim().length > 5) return h.innerText.trim();
+                        sib = sib.previousElementSibling;
                     }
-                    return '';
-                }""")
-                if not pergunta:
+                    // Procura dentro do pai (excluindo o próprio grupo)
+                    const tags = p.querySelectorAll('p,h1,h2,h3,h4,h5,span[class*="title"],span[class*="label"],div[class*="title"]');
+                    for (const tag of tags) {
+                        const t = tag.innerText ? tag.innerText.trim() : '';
+                        if (t.length > 8 && !tag.querySelector('input')) {
+                            g.pergunta = t.slice(0, 200);
+                            return;
+                        }
+                    }
+                }
+            });
+            return Object.entries(map).map(([name, g]) => ({name, pergunta: g.pergunta, radios: g.radios}));
+        }""")
+
+        for grupo in grupos:
+            try:
+                pergunta = grupo.get("pergunta", "")
+                radios_info = grupo.get("radios", [])
+                if not pergunta or not radios_info:
                     continue
-                # Extrai opções
-                opcoes = []
-                for r in radios:
-                    rid = r.get_attribute("id") or ""
-                    lbl = page.query_selector(f"label[for='{rid}']")
-                    if not lbl:
-                        lbl = r.evaluate("el => el.parentElement")
-                    txt = ""
-                    try:
-                        txt = page.query_selector(f"label[for='{rid}']").inner_text().strip() if rid else ""
-                    except Exception:
-                        pass
-                    if not txt:
-                        try:
-                            txt = r.evaluate("el => el.parentElement ? el.parentElement.innerText.trim() : ''")
-                        except Exception:
-                            pass
-                    if txt:
-                        opcoes.append(txt)
-                resposta = resp_mod.resolver(pergunta, opcoes=[o for o in opcoes if o], tipo="radio")
+                # Pula se já marcado
+                if any(r["checked"] for r in radios_info):
+                    continue
+                opcoes = [r["optText"] for r in radios_info if r.get("optText")]
+                if not opcoes:
+                    continue
+                logger.info(f"  Gupy radio: '{pergunta[:60]}' | opcoes={opcoes}")
+                resposta = resp_mod.resolver(pergunta, opcoes=opcoes, tipo="radio")
                 if resposta:
-                    alvo_norm = resposta.strip().upper()
-                    for r, op in zip(radios, opcoes):
-                        if op.strip().upper() == alvo_norm:
-                            r.click()
-                            time.sleep(0.4)
-                            break
+                    alvo = resposta.strip().upper()
+                    for r_info in radios_info:
+                        if r_info.get("optText", "").strip().upper() == alvo:
+                            if r_info.get("id"):
+                                el = page.query_selector(f"#{r_info['id']}")
+                                if el:
+                                    el.click()
+                                    logger.info(f"  Gupy radio: '{alvo}' selecionado")
+                                    time.sleep(0.5)
+                                    break
             except Exception:
                 pass
     except Exception:
