@@ -78,6 +78,11 @@ def candidatar_gupy(page: Page, url: str, perfil: dict,
         # ── 1) Fecha popups de cookie e notificações ───────────────────────────
         _fechar_popups(page)
 
+        # ── 1b) Clica "Candidatar-se" na página da vaga (antes do formulário) ─
+        # Gupy mostra a vaga com botão no topo E no rodapé — precisamos clicar
+        # para entrar no fluxo de candidatura.
+        _clicar_candidatar_gupy(page)
+
         # ── 2) Verifica se precisa de login ───────────────────────────────────
         if _requer_login(page):
             logger.info("  Gupy: requer login — pedindo intervenção do usuário.")
@@ -162,6 +167,55 @@ def candidatar_gupy(page: Page, url: str, perfil: dict,
 
 
 # ── helpers ───────────────────────────────────────────────────────────────────
+
+def _clicar_candidatar_gupy(page: Page) -> None:
+    """
+    Na página da vaga Gupy (/jobs/ID), clica no botão "Candidatar-se"
+    para iniciar o fluxo de candidatura. Tenta topo primeiro, depois scroll + topo.
+    """
+    SELS_APPLY = (
+        "button:has-text('Candidatar-se')",
+        "a:has-text('Candidatar-se')",
+        "button:has-text('Candidatar')",
+        "[data-testid='apply-button']",
+        "button:has-text('Apply')",
+        "a:has-text('Apply')",
+    )
+    # Tenta no topo primeiro (sem scroll)
+    for sel in SELS_APPLY:
+        try:
+            btn = page.query_selector(sel)
+            if btn and btn.is_visible() and btn.is_enabled():
+                logger.info(f"  Gupy: clicando '{btn.inner_text().strip()[:30]}' (topo)")
+                btn.click()
+                time.sleep(random.uniform(2, 3))
+                _fechar_popups(page)
+                return
+        except Exception:
+            pass
+
+    # Scroll até o fim e tenta novamente
+    page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+    time.sleep(1)
+    for sel in SELS_APPLY:
+        try:
+            btns = page.query_selector_all(sel)
+            for btn in btns:
+                if btn.is_visible() and btn.is_enabled():
+                    logger.info(f"  Gupy: clicando '{btn.inner_text().strip()[:30]}' (rodapé)")
+                    btn.click()
+                    time.sleep(random.uniform(2, 3))
+                    _fechar_popups(page)
+                    page.evaluate("window.scrollTo(0, 0)")
+                    return
+        except Exception:
+            pass
+
+    # Volta ao topo independente
+    page.evaluate("window.scrollTo(0, 0)")
+    time.sleep(0.5)
+    logger.info("  Gupy: botão 'Candidatar-se' não encontrado na página da vaga (pode já estar no formulário).")
+
 
 def _fechar_popups(page: Page) -> None:
     """Fecha cookies, notificações e outros popups que bloqueiam a interação."""
