@@ -18,14 +18,17 @@ GUPY_DOMAINS = ("gupy.io", "vagas.com.br")
 
 # Botões de avançar/continuar no Gupy
 SEL_BTN_CONTINUAR = (
-    "button[type='submit']",
+    "button:has-text('Salvar e continuar')",
+    "button:has-text('Save and continue')",
     "button:has-text('Continuar')",
     "button:has-text('Avançar')",
     "button:has-text('Próximo')",
     "button:has-text('Próxima')",
     "button:has-text('Continue')",
     "button:has-text('Next')",
+    "button:has-text('Salvar')",
     "[data-testid='next-step-button']",
+    "button[type='submit']",
     "[data-testid='submit-button']",
 )
 
