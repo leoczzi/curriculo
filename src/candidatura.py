@@ -450,25 +450,46 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict, dry_run: bool = Fa
                 retentativas_passo = 0
 
             elif btn_avancar:
-                # Snapshot do texto visível do modal ANTES de clicar
-                # (funciona mesmo com iframes cross-origin — compara o que o usuário vê)
+                # Fingerprint do passo: IDs/nomes dos campos de input visíveis.
+                # Muito mais confiável que innerText — mensagens de erro de validação
+                # aparecem e somem sem mudar quais campos estão no formulário.
+                def _fingerprint(modal_el) -> str:
+                    if not modal_el:
+                        return ""
+                    try:
+                        return modal_el.evaluate("""el => {
+                            return Array.from(el.querySelectorAll(
+                                'input:not([type="hidden"]):not([type="file"]), select, textarea'
+                            ))
+                            .filter(i => i.offsetParent !== null)
+                            .map(i => i.id || i.name || i.getAttribute('placeholder') || '')
+                            .filter(Boolean)
+                            .sort()
+                            .join('|');
+                        }""")
+                    except Exception:
+                        return ""
+
                 try:
                     modal_el = page.query_selector(SEL_MODAL)
-                    snap_antes = modal_el.evaluate("el => el.innerText") if modal_el else ""
+                    snap_antes    = _fingerprint(modal_el)
+                    snap_text_ant = modal_el.evaluate("el => el.innerText") if modal_el else ""
                 except Exception:
-                    snap_antes = ""
+                    snap_antes = snap_text_ant = ""
 
                 btn_avancar.click()
-                time.sleep(2.0)  # aguarda animação do próximo passo
+                time.sleep(2.0)
 
-                # Detecta se o modal realmente avançou comparando o conteúdo
                 try:
-                    modal_el2 = page.query_selector(SEL_MODAL)
-                    snap_depois = modal_el2.evaluate("el => el.innerText") if modal_el2 else ""
+                    modal_el2  = page.query_selector(SEL_MODAL)
+                    snap_depois    = _fingerprint(modal_el2)
+                    snap_text_dep  = modal_el2.evaluate("el => el.innerText") if modal_el2 else ""
                 except Exception:
-                    snap_depois = snap_antes
+                    snap_depois = snap_text_dep = snap_antes
 
-                avancou = (snap_antes != snap_depois)
+                # Consideramos que avançou se os CAMPOS mudaram (não apenas o texto)
+                avancou = (snap_antes != snap_depois) if (snap_antes or snap_depois) \
+                          else (snap_text_ant != snap_text_dep)
 
                 if avancou:
                     passos_completados += 1
@@ -479,7 +500,7 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict, dry_run: bool = Fa
                     logger.warning(f"  Modal não avançou (tentativa {retentativas_passo}/{max_retentativas}) — possíveis erros de validação.")
 
                     # Detecta restrição de conta: frases de erro para dados corretos (nome, etc.)
-                    snap_norm = normalizar_texto(snap_depois)
+                    snap_norm = normalizar_texto(snap_text_dep)
                     if any(f in snap_norm for f in _FRASES_BAN):
                         raise ContaBloqueada(
                             "LinkedIn está rejeitando campos com dados corretos — "
@@ -871,15 +892,20 @@ def _preencher_passo_atual(page: Page, config: dict) -> None:
 
 
 def _obter_label(page: Page, elemento) -> str:
-    """Tenta extrair o texto de label associado a um campo (sem duplicação)."""
+    """
+    Extrai o texto de label associado a um campo.
+    Funciona para formulários LinkedIn nativos E para Workable/Greenhouse/Gupy embebidos.
+    """
     try:
-        el_id = elemento.get_attribute("id")
+        el_id = elemento.get_attribute("id") or ""
+
+        # 1) label[for=id] — mais confiável
         if el_id:
-            # escapa aspas no id para o seletor
             label_el = page.query_selector(f'label[for="{el_id}"]')
             if label_el:
                 return _texto_limpo(label_el.inner_text())
-        # Tenta label/legenda ancestral
+
+        # 2) ancestral LinkedIn nativo
         texto = elemento.evaluate(
             """el => {
                 let el2 = el.closest('div.fb-dash-form-element, div.jobs-easy-apply-form-element, fieldset');
@@ -890,7 +916,30 @@ def _obter_label(page: Page, elemento) -> str:
                 return '';
             }"""
         )
-        return _texto_limpo(texto)
+        if texto and texto.strip():
+            return _texto_limpo(texto)
+
+        # 3) Qualquer ancestral até 5 níveis — cobre Workable / Greenhouse / etc.
+        texto2 = elemento.evaluate(
+            """el => {
+                let p = el.parentElement;
+                for (let i = 0; i < 5 && p; i++, p = p.parentElement) {
+                    let lbl = p.querySelector('label, legend');
+                    if (lbl && lbl.innerText.trim()) return lbl.innerText.trim();
+                }
+                return '';
+            }"""
+        )
+        if texto2 and texto2.strip():
+            return _texto_limpo(texto2)
+
+        # 4) aria-label ou placeholder como último recurso
+        for attr in ("aria-label", "placeholder", "name"):
+            val = elemento.get_attribute(attr) or ""
+            if val.strip():
+                return _texto_limpo(val)
+
+        return ""
     except Exception:
         return ""
 
