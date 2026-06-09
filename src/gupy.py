@@ -1,10 +1,11 @@
 """
-Handler para formulários Gupy (portal.gupy.io e subdomínios).
-Gupy requer autenticação — o bot tenta candidatar via fluxo de login/guest.
+Handler para formulários Gupy (portal.gupy.io e subdomínios empresa.gupy.io).
+Navega pelos múltiplos passos do formulário Gupy, preenchendo campos automaticamente.
 """
 import time
 import random
 import logging
+import re
 from pathlib import Path
 from playwright.sync_api import Page
 from src.utils import WEB_MODE, write_web_msg, read_web_response
@@ -15,12 +16,44 @@ logger = logging.getLogger("bot_curriculo")
 
 GUPY_DOMAINS = ("gupy.io", "vagas.com.br")
 
-# Seletores Gupy
-SEL_BTN_CANDIDATAR = "[data-testid='candidature-button'], button:has-text('Candidatar'), a:has-text('Candidatar-se')"
-SEL_INPUT_EMAIL    = "input[type='email'], input[name='email'], input[placeholder*='email']"
-SEL_INPUT_NOME     = "input[name='name'], input[placeholder*='nome'], input[placeholder*='Nome']"
-SEL_BTN_CONTINUAR  = "button[type='submit'], button:has-text('Continuar'), button:has-text('Próximo')"
-SEL_UPLOAD_CV      = "input[type='file']"
+# Botões de avançar/continuar no Gupy
+SEL_BTN_CONTINUAR = (
+    "button[type='submit']",
+    "button:has-text('Continuar')",
+    "button:has-text('Avançar')",
+    "button:has-text('Próximo')",
+    "button:has-text('Próxima')",
+    "button:has-text('Continue')",
+    "button:has-text('Next')",
+    "[data-testid='next-step-button']",
+    "[data-testid='submit-button']",
+)
+
+# Botões de submit final
+SEL_BTN_ENVIAR = (
+    "button:has-text('Enviar candidatura')",
+    "button:has-text('Candidatar-se')",
+    "button:has-text('Submit')",
+    "button:has-text('Enviar')",
+    "[data-testid='submit-button']",
+)
+
+# Popups de cookie / notificação a fechar
+SEL_COOKIE_ACEITAR = (
+    "button:has-text('Aceitar Cookies')",
+    "button:has-text('Aceitar')",
+    "button:has-text('Accept')",
+    "button:has-text('Accept All')",
+    ".cookie-accept",
+)
+SEL_POPUP_FECHAR = (
+    "button:has-text('NÃO, OBRIGADO')",
+    "button:has-text('Não, obrigado')",
+    "button:has-text('Fechar')",
+    "button:has-text('Dismiss')",
+    "[aria-label='Fechar']",
+    ".modal-close",
+)
 
 
 def e_gupy(url: str) -> bool:
@@ -31,25 +64,21 @@ def candidatar_gupy(page: Page, url: str, perfil: dict,
                     config: dict, dry_run: bool = False,
                     debug_mode: bool = False) -> str:
     """
-    Tenta candidatar em vaga Gupy.
-    Retorna: 'enviada', 'dry_run', 'pulada' (intervenção necessária) ou 'erro'.
+    Navega pelo formulário multi-passo do Gupy e preenche automaticamente.
+    Em debug_mode: aguarda aprovação manual antes do envio final.
     """
-    from src.utils import WEB_MODE, write_web_msg, read_web_response
     from src import respostas as resp_mod
     from src.respostas import PularVaga
 
     logger.info(f"  Gupy: acessando {url}")
     try:
         page.goto(url, wait_until="domcontentloaded", timeout=30000)
-        time.sleep(random.uniform(2, 3))
+        time.sleep(random.uniform(2.5, 4))
 
-        # Tenta clicar no botão de candidatar
-        btn = page.query_selector(SEL_BTN_CANDIDATAR)
-        if btn and btn.is_visible():
-            btn.click()
-            time.sleep(random.uniform(1.5, 2.5))
+        # ── 1) Fecha popups de cookie e notificações ───────────────────────────
+        _fechar_popups(page)
 
-        # Verifica se pediu login — se sim, pede intervenção ao usuário
+        # ── 2) Verifica se precisa de login ───────────────────────────────────
         if _requer_login(page):
             logger.info("  Gupy: requer login — pedindo intervenção do usuário.")
             if WEB_MODE:
@@ -60,67 +89,69 @@ def candidatar_gupy(page: Page, url: str, perfil: dict,
                         "Faça login manualmente no navegador e clique 'Confirmar' "
                         "para que o bot continue o preenchimento, ou 'Pular esta vaga'."
                     ),
-                    "options": [],
-                    "field_type": "gupy_login",
+                    "options": [], "field_type": "gupy_login",
                 })
                 resp = read_web_response()
                 if resp.get("action") in ("skip", "skip_applied"):
                     return "pulada"
-                # Usuário confirmou que fez login — continua
-                time.sleep(1)
+                time.sleep(2)
+                _fechar_popups(page)
 
-        # Preenche campos básicos que aparecem após login/guest
-        email = perfil.get("email", "")
-        _preencher(page, SEL_INPUT_EMAIL, email, config)
+        # ── 3) Loop pelos passos do formulário ────────────────────────────────
+        passos = 0
+        max_passos = 20
 
-        nome = perfil.get("nome_completo", "")
-        _preencher(page, SEL_INPUT_NOME, nome, config)
+        while passos < max_passos:
+            _fechar_popups(page)
+            time.sleep(random.uniform(0.8, 1.5))
 
-        # Upload de currículo
-        if CURRICULO_PATH.exists():
-            try:
-                inp = page.query_selector(SEL_UPLOAD_CV)
-                if inp:
-                    inp.set_input_files(str(CURRICULO_PATH))
-                    logger.info("  Gupy: currículo anexado.")
-                    time.sleep(random.uniform(1.5, 2.5))
-            except Exception as e:
-                logger.warning(f"  Gupy: erro upload: {e}")
+            # Preenche todos os campos visíveis no passo atual
+            _preencher_passo(page, perfil, config, resp_mod)
 
-        # Perguntas adicionais via resp_mod
-        _preencher_questoes(page, config, resp_mod)
+            # Detecta botão de envio final
+            btn_enviar = _encontrar_btn(page, SEL_BTN_ENVIAR)
+            if btn_enviar:
+                if dry_run:
+                    logger.info("  Gupy [DRY-RUN]: NÃO enviado.")
+                    return "dry_run"
 
-        if dry_run:
-            logger.info("  Gupy [DRY-RUN]: NÃO enviado.")
-            return "dry_run"
+                if debug_mode:
+                    logger.info("  Gupy [DEBUG]: formulário pronto — aguardando aprovação.")
+                    if WEB_MODE:
+                        write_web_msg({
+                            "type": "debug_review",
+                            "vaga": {"titulo": "Gupy", "empresa": "Gupy", "url": url},
+                        })
+                        resp = read_web_response()
+                        if resp.get("action") == "skip":
+                            return "pulada"
+                    else:
+                        r = input("  [DEBUG] Enviar Gupy? (s/N) > ").strip().lower()
+                        if r != "s":
+                            return "pulada"
 
-        if debug_mode:
-            logger.info("  Gupy [DEBUG]: formulário pronto — aguardando aprovação.")
-            if WEB_MODE:
-                write_web_msg({
-                    "type": "debug_review",
-                    "vaga": {"titulo": url.split("/")[-1] or "Gupy", "empresa": "Gupy", "url": url},
-                })
-                resp = read_web_response()
-                if resp.get("action") == "skip":
-                    return "pulada"
-            else:
-                r = input("  [DEBUG] Enviar Gupy? (s/N) > ").strip().lower()
-                if r != "s":
-                    return "pulada"
+                time.sleep(random.uniform(0.8, 1.5))
+                btn_enviar.click()
+                time.sleep(random.uniform(3, 5))
+                logger.info("  Gupy: candidatura enviada.")
+                if WEB_MODE:
+                    write_web_msg({"type": "log", "message": "Gupy: candidatura enviada!", "level": "info"})
+                return "enviada"
 
-        # Submissão
-        time.sleep(random.uniform(1, 2))
-        btn_sub = page.query_selector(SEL_BTN_CONTINUAR)
-        if btn_sub and btn_sub.is_visible():
-            btn_sub.click()
-            time.sleep(random.uniform(2, 4))
-            logger.info("  Gupy: candidatura enviada/avançada.")
-            if WEB_MODE:
-                write_web_msg({"type": "log", "message": "Gupy: candidatura enviada!", "level": "info"})
-            return "enviada"
+            # Detecta botão de continuar/avançar
+            btn_cont = _encontrar_btn(page, SEL_BTN_CONTINUAR)
+            if btn_cont:
+                logger.info(f"  Gupy: avançando passo {passos + 1} ({btn_cont.inner_text().strip()[:30]})")
+                btn_cont.click()
+                time.sleep(random.uniform(1.5, 2.5))
+                passos += 1
+                continue
 
-        logger.warning("  Gupy: botão de submissão não encontrado.")
+            # Nenhum botão encontrado
+            logger.warning(f"  Gupy: nenhum botão de avanço no passo {passos + 1}.")
+            break
+
+        logger.warning("  Gupy: atingiu limite de passos.")
         return "erro"
 
     except PularVaga:
@@ -130,55 +161,178 @@ def candidatar_gupy(page: Page, url: str, perfil: dict,
         return "erro"
 
 
+# ── helpers ───────────────────────────────────────────────────────────────────
+
+def _fechar_popups(page: Page) -> None:
+    """Fecha cookies, notificações e outros popups que bloqueiam a interação."""
+    for sels in (SEL_POPUP_FECHAR, SEL_COOKIE_ACEITAR):
+        for sel in sels:
+            try:
+                btn = page.query_selector(sel)
+                if btn and btn.is_visible():
+                    btn.click(timeout=2000)
+                    time.sleep(0.4)
+            except Exception:
+                pass
+
+
 def _requer_login(page: Page) -> bool:
-    """Verifica se a página Gupy exige login antes de prosseguir."""
     try:
-        texto = (page.query_selector("body") or page).evaluate("el => el.innerText").lower()
-        return any(k in texto for k in ("entrar", "login", "criar conta", "sign in", "cadastre"))
+        texto = page.evaluate("() => document.body.innerText").lower()
+        return any(k in texto for k in
+                   ("entrar", "login", "criar conta", "sign in", "cadastre", "faça login"))
     except Exception:
         return False
 
 
-def _preencher(page: Page, selector: str, valor: str, config: dict) -> bool:
-    if not valor:
-        return False
-    el = page.query_selector(selector)
-    if el and el.is_visible() and el.is_enabled() and not el.input_value().strip():
+def _encontrar_btn(page: Page, seletores: tuple):
+    """Retorna o primeiro botão visível e habilitado da lista."""
+    for sel in seletores:
         try:
-            c = config.get("comportamento", {})
-            d = c.get("delay_por_caractere", 0.05)
+            btn = page.query_selector(sel)
+            if btn and btn.is_visible() and btn.is_enabled():
+                return btn
+        except Exception:
+            pass
+    return None
+
+
+def _preencher_passo(page: Page, perfil: dict, config: dict, resp_mod) -> None:
+    """Preenche todos os campos visíveis do passo atual do Gupy."""
+    c = config.get("comportamento", {})
+    delay_base = c.get("delay_por_caractere", 0.05)
+
+    def _digitar(el, valor: str) -> None:
+        try:
             el.click()
             el.fill("")
             time.sleep(random.uniform(0.15, 0.35))
             for char in valor:
-                delay = max(0.02, d + random.uniform(-d * 0.3, d * 0.8))
-                el.type(char, delay=int(delay * 1000))
+                d = max(0.02, delay_base + random.uniform(-delay_base * 0.3, delay_base * 0.8))
+                el.type(char, delay=int(d * 1000))
             el.evaluate("el => el.dispatchEvent(new Event('blur',{bubbles:true}))")
-            time.sleep(0.3)
-            return True
+            time.sleep(random.uniform(0.2, 0.5))
         except Exception:
-            return False
-    return False
+            pass
 
-
-def _preencher_questoes(page: Page, config: dict, resp_mod) -> None:
-    """Preenche perguntas genéricas visíveis na página Gupy."""
-    try:
-        for inp in page.query_selector_all("input[type='text'], input[type='number']"):
+    # Upload de currículo
+    if CURRICULO_PATH.exists():
+        for inp in page.query_selector_all("input[type='file']"):
             try:
-                if not inp.is_visible() or inp.input_value().strip():
-                    continue
-                label_id = inp.get_attribute("id") or ""
-                label_el = page.query_selector(f"label[for='{label_id}']") if label_id else None
-                label = (label_el.inner_text().strip() if label_el else
-                         inp.get_attribute("placeholder") or "")
-                if not label:
-                    continue
-                resposta = resp_mod.resolver(label)
-                if resposta:
-                    _preencher(page, f"#{label_id}" if label_id else "input[type='text']",
-                                str(resposta), config)
+                if inp.is_visible() or inp.is_enabled():
+                    inp.set_input_files(str(CURRICULO_PATH))
+                    logger.info("  Gupy: currículo anexado.")
+                    time.sleep(1.5)
+                    break
             except Exception:
                 pass
+
+    # Campos de texto / número
+    for inp in page.query_selector_all("input[type='text'], input[type='email'], input[type='tel'], input[type='number'], textarea"):
+        try:
+            if not inp.is_visible() or not inp.is_enabled():
+                continue
+            if inp.input_value().strip():
+                continue
+            label = _obter_label_gupy(page, inp)
+            if not label:
+                continue
+            # Dados do perfil diretamente
+            v = _valor_do_perfil(label, perfil)
+            if not v:
+                v = resp_mod.resolver(label)
+            if v:
+                _digitar(inp, str(v))
+        except Exception:
+            pass
+
+    # Selects / dropdowns
+    for sel_el in page.query_selector_all("select"):
+        try:
+            if not sel_el.is_visible():
+                continue
+            atual = sel_el.input_value() or ""
+            if atual and atual not in ("", "Selecione", "Select"):
+                continue
+            label = _obter_label_gupy(page, sel_el)
+            opcoes = [o.inner_text().strip()
+                      for o in sel_el.query_selector_all("option")
+                      if o.get_attribute("value")]
+            if label and opcoes:
+                resposta = resp_mod.resolver(label, opcoes=opcoes, tipo="select")
+                if resposta:
+                    sel_el.select_option(label=resposta)
+                    time.sleep(0.4)
+        except Exception:
+            pass
+
+    # Radio buttons
+    for group in page.query_selector_all("fieldset, [role='radiogroup']"):
+        try:
+            legend = group.query_selector("legend, [role='group'] label")
+            pergunta = legend.inner_text().strip() if legend else ""
+            if not pergunta:
+                continue
+            radios = group.query_selector_all("input[type='radio'], [role='radio']")
+            opcoes = []
+            for r in radios:
+                rid = r.get_attribute("id") or ""
+                lbl = page.query_selector(f"label[for='{rid}']")
+                opcoes.append(lbl.inner_text().strip() if lbl else "")
+            resposta = resp_mod.resolver(pergunta, opcoes=[o for o in opcoes if o], tipo="radio")
+            if resposta:
+                for r in radios:
+                    rid = r.get_attribute("id") or ""
+                    lbl = page.query_selector(f"label[for='{rid}']")
+                    if lbl and lbl.inner_text().strip() == resposta:
+                        r.click()
+                        time.sleep(0.4)
+                        break
+        except Exception:
+            pass
+
+
+def _obter_label_gupy(page: Page, el) -> str:
+    """Extrai label de um campo Gupy com múltiplos fallbacks."""
+    try:
+        el_id = el.get_attribute("id") or ""
+        if el_id:
+            lbl = page.query_selector(f'label[for="{el_id}"]')
+            if lbl:
+                return lbl.inner_text().strip()
+        # Ancestral até 5 níveis
+        texto = el.evaluate("""el => {
+            let p = el.parentElement;
+            for (let i=0; i<5 && p; i++, p=p.parentElement) {
+                let l = p.querySelector('label, legend, [class*="label"], [class*="title"]');
+                if (l && l.innerText.trim()) return l.innerText.trim();
+            }
+            return '';
+        }""")
+        if texto:
+            return texto.strip()
+        return (el.get_attribute("placeholder") or
+                el.get_attribute("aria-label") or
+                el.get_attribute("name") or "")
     except Exception:
-        pass
+        return ""
+
+
+def _valor_do_perfil(label: str, perfil: dict) -> str | None:
+    """Mapeia label para dados do perfil sem precisar do banco de respostas."""
+    l = label.lower()
+    if any(k in l for k in ("nome", "name", "primeiro")):
+        return perfil.get("nome_completo", "").split()[0]
+    if any(k in l for k in ("sobrenome", "last name", "surname")):
+        partes = perfil.get("nome_completo", "").split()
+        return " ".join(partes[1:]) if len(partes) > 1 else ""
+    if "email" in l or "e-mail" in l:
+        return perfil.get("email", "")
+    if any(k in l for k in ("telefone", "phone", "celular", "whatsapp")):
+        tel = perfil.get("telefone", {})
+        return tel.get("ddd", "") + tel.get("numero", "")
+    if any(k in l for k in ("cidade", "city")):
+        return perfil.get("cidade", "")
+    if any(k in l for k in ("linkedin",)):
+        return perfil.get("linkedin_url", "")
+    return None
