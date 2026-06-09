@@ -740,17 +740,37 @@ def _tentar_botao_apply_externo(page: Page) -> str | None:
         "button[aria-label*='Apply']",
     )
 
+    from urllib.parse import urlparse, parse_qs, unquote
     logger.info("  [DEBUG] Tentando detectar botão de candidatura externo...")
 
-    # Estratégia 1: href direto não-LinkedIn no botão
+    def _extrair_url_external(href: str) -> str | None:
+        """Extrai URL real de redirects de segurança do LinkedIn (/safety/go/?url=...)."""
+        if not href:
+            return None
+        if "linkedin.com" not in href:
+            return href if href.startswith("http") else None
+        # LinkedIn safety redirect: ?url=https%3A%2F%2F...
+        try:
+            params = parse_qs(urlparse(href).query)
+            url = params.get("url", [None])[0]
+            if url:
+                url = unquote(url)
+                if "linkedin.com" not in url:
+                    return url
+        except Exception:
+            pass
+        return None
+
+    # Estratégia 1: lê href do botão e decodifica redirect LinkedIn
     for sel in SELS:
         try:
             btn = page.query_selector(sel)
             if btn and btn.is_visible():
                 href = btn.get_attribute("href") or ""
-                if href and href.startswith("http") and "linkedin.com" not in href:
-                    logger.info(f"  Href externo direto no botão: {href[:80]}")
-                    return href
+                url_ext = _extrair_url_external(href)
+                if url_ext:
+                    logger.info(f"  URL externa extraída do href: {url_ext[:80]}")
+                    return url_ext
         except Exception:
             pass
 
@@ -760,38 +780,44 @@ def _tentar_botao_apply_externo(page: Page) -> str | None:
             el = page.query_selector(sel_ats)
             if el:
                 href = el.get_attribute("href") or ""
-                logger.info(f"  Link ATS na página: {href[:80]}")
-                return href
+                url_ext = _extrair_url_external(href) or href
+                if url_ext and "linkedin.com" not in url_ext:
+                    logger.info(f"  Link ATS na página: {url_ext[:80]}")
+                    return url_ext
         except Exception:
             pass
 
-    # Estratégia 3: clica e aguarda URL mudar para fora do LinkedIn (mesma aba)
+    # Estratégia 3: varre todos os hrefs procurando safety redirect com ATS
+    try:
+        for a in page.query_selector_all("a[href*='safety/go']"):
+            href = a.get_attribute("href") or ""
+            url_ext = _extrair_url_external(href)
+            if url_ext and any(d in url_ext for d in ATS_DOMAINS):
+                logger.info(f"  Safety redirect com ATS: {url_ext[:80]}")
+                return url_ext
+    except Exception:
+        pass
+
+    # Estratégia 4: clica e detecta nova aba (fallback)
     for sel in SELS:
         try:
             btn = page.query_selector(sel)
             if not btn or not btn.is_visible():
                 continue
-            logger.info(f"  Clicando botão ({sel}) e aguardando redirect...")
+            logger.info(f"  Clicando ({sel}) e aguardando nova aba...")
             url_antes = page.url
             btn.click()
-            # Aguarda URL mudar (até 8s)
-            for _ in range(16):
-                time.sleep(0.5)
-                url_atual = page.url
-                if url_atual != url_antes and "linkedin.com" not in url_atual:
-                    logger.info(f"  Redirect para: {url_atual[:80]}")
-                    return url_atual
-            # Tenta checar nova aba aberta
-            tabs = [p for p in page.context.pages if p != page and p.url != "about:blank"]
+            time.sleep(3)
+            tabs = [p for p in page.context.pages if p != page and p.url not in ("about:blank", url_antes)]
             if tabs:
                 url_nova = tabs[-1].url
-                logger.info(f"  Nova aba: {url_nova[:80]}")
                 if "linkedin.com" not in url_nova:
+                    logger.info(f"  Nova aba: {url_nova[:80]}")
                     tabs[-1].close()
                     return url_nova
             break
         except Exception as e:
-            logger.debug(f"  Erro estratégia 3 ({sel}): {e}")
+            logger.debug(f"  Erro estratégia 4 ({sel}): {e}")
 
     logger.info("  [DEBUG] Nenhum botão externo encontrado.")
     return None
