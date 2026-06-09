@@ -466,7 +466,7 @@ def _preencher_passo(page: Page, perfil: dict, config: dict, resp_mod) -> None:
         except Exception:
             pass
 
-    # Radio buttons — pula grupos que já têm seleção
+    # Radio buttons — abordagem 1: fieldset/legend (LinkedIn/Workable)
     for group in page.query_selector_all("fieldset, [role='radiogroup']"):
         try:
             legend = group.query_selector("legend, [role='group'] label")
@@ -474,13 +474,7 @@ def _preencher_passo(page: Page, perfil: dict, config: dict, resp_mod) -> None:
             if not pergunta:
                 continue
             radios = group.query_selector_all("input[type='radio'], [role='radio']")
-            # Se já há um radio marcado, não precisa preencher
-            ja_marcado = any(
-                r.is_checked() if hasattr(r, 'is_checked') else
-                r.get_attribute("checked") or r.get_attribute("aria-checked") == "true"
-                for r in radios
-            )
-            if ja_marcado:
+            if any(r.is_checked() for r in radios):
                 continue
             opcoes = []
             for r in radios:
@@ -498,6 +492,74 @@ def _preencher_passo(page: Page, perfil: dict, config: dict, resp_mod) -> None:
                         break
         except Exception:
             pass
+
+    # Radio buttons — abordagem 2: agrupados por name (Gupy perguntas da empresa)
+    try:
+        grupos_por_name: dict = {}
+        for r in page.query_selector_all("input[type='radio']"):
+            try:
+                if not r.is_visible():
+                    continue
+                name = r.get_attribute("name") or r.get_attribute("id", "sem_name")
+                if name not in grupos_por_name:
+                    grupos_por_name[name] = []
+                grupos_por_name[name].append(r)
+            except Exception:
+                pass
+
+        for name, radios in grupos_por_name.items():
+            try:
+                # Pula se já tem seleção
+                if any(r.is_checked() for r in radios):
+                    continue
+                # Extrai a pergunta do DOM vizinho (texto antes do grupo de radios)
+                pergunta = radios[0].evaluate("""el => {
+                    let p = el.parentElement;
+                    for (let i = 0; i < 10 && p; i++, p = p.parentElement) {
+                        let sib = p.previousElementSibling;
+                        while (sib) {
+                            let t = sib.innerText ? sib.innerText.trim() : '';
+                            if (t.length > 5 && !sib.querySelector('input')) return t;
+                            sib = sib.previousElementSibling;
+                        }
+                        let h = p.querySelector('p,h1,h2,h3,h4,h5,label:not([for]),span');
+                        if (h && h.innerText.trim().length > 5) return h.innerText.trim();
+                    }
+                    return '';
+                }""")
+                if not pergunta:
+                    continue
+                # Extrai opções
+                opcoes = []
+                for r in radios:
+                    rid = r.get_attribute("id") or ""
+                    lbl = page.query_selector(f"label[for='{rid}']")
+                    if not lbl:
+                        lbl = r.evaluate("el => el.parentElement")
+                    txt = ""
+                    try:
+                        txt = page.query_selector(f"label[for='{rid}']").inner_text().strip() if rid else ""
+                    except Exception:
+                        pass
+                    if not txt:
+                        try:
+                            txt = r.evaluate("el => el.parentElement ? el.parentElement.innerText.trim() : ''")
+                        except Exception:
+                            pass
+                    if txt:
+                        opcoes.append(txt)
+                resposta = resp_mod.resolver(pergunta, opcoes=[o for o in opcoes if o], tipo="radio")
+                if resposta:
+                    alvo_norm = resposta.strip().upper()
+                    for r, op in zip(radios, opcoes):
+                        if op.strip().upper() == alvo_norm:
+                            r.click()
+                            time.sleep(0.4)
+                            break
+            except Exception:
+                pass
+    except Exception:
+        pass
 
 
 def _obter_label_gupy(page: Page, el) -> str:
