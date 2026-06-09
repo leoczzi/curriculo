@@ -436,19 +436,28 @@ async def upload_curriculo(file: UploadFile = File(...)):
 
 @app.post("/api/restart")
 async def restart_server():
-    """Fecha o bot (para o Chrome fechar direito) antes de reiniciar o servidor."""
+    """Fecha o bot e aguarda o Chrome liberar os locks antes de reiniciar."""
     def _do():
         global _bot_proc
-        # 1) Para o bot para o fechar_browser() do finally rodar e liberar o lock do Chrome
+        # 1) Para o bot graciosamente
         if _bot_proc and _bot_proc.poll() is None:
             _bot_proc.terminate()
-            # Aguarda até 3s para o Chrome fechar
-            for _ in range(6):
+            for _ in range(10):   # aguarda até 5s
                 time.sleep(0.5)
                 if _bot_proc.poll() is not None:
                     break
         _bot_proc = None
-        time.sleep(1)   # margem extra para o Chrome liberar os locks
+
+        # 2) Limpa lock files do Chrome (caso o fechar_browser não tenha rodado)
+        session_dir = BASE_DIR / "session"
+        for nome in ["SingletonLock", "SingletonCookie", "SingletonSocket", "lockfile"]:
+            for f in session_dir.glob(nome + "*"):
+                try:
+                    f.unlink(missing_ok=True)
+                except Exception:
+                    pass
+
+        time.sleep(1.5)
         os._exit(42)
     threading.Thread(target=_do, daemon=True).start()
     return {"status": "restarting"}
