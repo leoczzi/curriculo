@@ -29,7 +29,8 @@ def e_greenhouse(url: str) -> bool:
 
 
 def candidatar_greenhouse(page: Page, url: str, perfil: dict,
-                           config: dict, dry_run: bool = False) -> str:
+                           config: dict, dry_run: bool = False,
+                           debug_mode: bool = False) -> str:
     """
     Preenche e submete formulário Greenhouse.
     Retorna: 'enviada', 'dry_run' ou 'erro'.
@@ -85,6 +86,21 @@ def candidatar_greenhouse(page: Page, url: str, perfil: dict,
         if dry_run:
             logger.info("  Greenhouse [DRY-RUN]: NÃO enviado.")
             return "dry_run"
+
+        if debug_mode:
+            logger.info("  Greenhouse [DEBUG]: formulário pronto — aguardando aprovação.")
+            if WEB_MODE:
+                write_web_msg({
+                    "type": "debug_review",
+                    "vaga": {"titulo": url.split("/")[-2] or "Greenhouse", "empresa": "Greenhouse", "url": url},
+                })
+                resp = read_web_response()
+                if resp.get("action") == "skip":
+                    return "pulada"
+            else:
+                r = input("  [DEBUG] Enviar Greenhouse? (s/N) > ").strip().lower()
+                if r != "s":
+                    return "pulada"
 
         # ── Submissão ─────────────────────────────────────────────────────────
         time.sleep(random.uniform(1.0, 2.0))

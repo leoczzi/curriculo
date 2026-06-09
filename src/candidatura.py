@@ -392,6 +392,12 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict,
             btn.click()
             aguardar(config)
         except VagaNaoEasyApply:
+            if debug_mode:
+                # No debug, tenta também botões "Apply" genéricos e links Greenhouse/Gupy
+                url_ext = _tentar_botao_apply_externo(page)
+                if url_ext:
+                    logger.info(f"  [DEBUG] Botão Apply externo encontrado: {url_ext}")
+                    raise VagaRedirecionada(url_ext)
             raise
         except Exception:
             _dump_erro(page, f"sem_botao_{job_id}")
@@ -618,7 +624,9 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict,
 
         if formatos.get("greenhouse", True) and e_greenhouse(url_ext):
             logger.info(f"  Detectado Greenhouse — tentando preencher: {url_ext}")
-            status = candidatar_greenhouse(page, url_ext, perfil, config, dry_run)
+            status = candidatar_greenhouse(page, url_ext, perfil, config,
+                                            dry_run=dry_run if not debug_mode else False,
+                                            debug_mode=debug_mode)
             rastreamento.registrar(job_id, titulo, empresa, status)
             if WEB_MODE:
                 write_web_msg({"type": "log",
@@ -671,6 +679,56 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict,
             pass
         rastreamento.registrar(job_id, titulo, empresa, "erro")
         return "erro"
+
+
+def _tentar_botao_apply_externo(page: Page) -> str | None:
+    """
+    Para vagas que NÃO têm Easy Apply mas têm um botão 'Apply' normal
+    (ex: Greenhouse postado como vaga regular no LinkedIn).
+    Tenta encontrar e clicar o botão, retorna a URL para onde redirecionou.
+    """
+    # Seletores de botão "Apply" genérico (não Easy Apply)
+    SELS_APPLY = (
+        "a.jobs-apply-button",
+        "button.jobs-apply-button",
+        ".jobs-apply-button--top-card a",
+        ".jobs-apply-button--top-card button",
+        "a[data-tracking-control-name*='apply']",
+        "button[aria-label*='Apply']",
+        "a[aria-label*='Apply']",
+    )
+    try:
+        for sel in SELS_APPLY:
+            btn = page.query_selector(sel)
+            if btn and btn.is_visible():
+                url_antes = page.url
+                btn.click()
+                time.sleep(3)
+                url_depois = page.url
+                # Verificar se abriu em nova aba
+                pages = page.context.pages
+                if len(pages) > 1:
+                    nova = [p for p in pages if p != page][-1]
+                    url = nova.url
+                    nova.close()
+                    if "linkedin.com" not in url:
+                        return url
+                # Verificar se a própria página navegou para external
+                if url_depois != url_antes and "linkedin.com" not in url_depois:
+                    return url_depois
+                break
+        # Tenta encontrar link direto para Greenhouse/Gupy na página
+        for a in page.query_selector_all("a[href]"):
+            try:
+                href = a.get_attribute("href") or ""
+                if any(d in href for d in ("greenhouse.io", "gupy.io", "lever.co",
+                                           "workday.com", "smartrecruiters.com")):
+                    return href
+            except Exception:
+                pass
+    except Exception as e:
+        logger.debug(f"_tentar_botao_apply_externo: {e}")
+    return None
 
 
 def _forcar_limpeza_campos_com_erro(page: Page) -> None:
