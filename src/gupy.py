@@ -67,10 +67,13 @@ def e_gupy(url: str) -> bool:
 
 def candidatar_gupy(page: Page, url: str, perfil: dict,
                     config: dict, dry_run: bool = False,
-                    debug_mode: bool = False) -> str:
+                    debug_mode: bool = False,
+                    sem_linkedin_sso: bool = False) -> str:
     """
     Navega pelo formulário multi-passo do Gupy e preenche automaticamente.
     Em debug_mode: aguarda aprovação manual antes do envio final.
+    sem_linkedin_sso=True: pula o login via LinkedIn (para o Executar Fila,
+    que não deve abrir o LinkedIn; usa email/senha ou intervenção direta).
     """
     from src import respostas as resp_mod
     from src.respostas import PularVaga
@@ -88,7 +91,7 @@ def candidatar_gupy(page: Page, url: str, perfil: dict,
 
         # Após clicar, o Gupy pode redirecionar para login
         if _esta_na_pagina_login(page):
-            logou = _fazer_login_gupy(page, perfil, config)
+            logou = _fazer_login_gupy(page, perfil, config, sem_linkedin_sso=sem_linkedin_sso)
             if not logou:
                 return "pulada"
             time.sleep(2)
@@ -101,7 +104,7 @@ def candidatar_gupy(page: Page, url: str, perfil: dict,
 
         # ── 2) Verifica e resolve login (automático via LinkedIn SSO ou email+senha) ─
         if _esta_na_pagina_login(page):
-            logou = _fazer_login_gupy(page, perfil, config)
+            logou = _fazer_login_gupy(page, perfil, config, sem_linkedin_sso=sem_linkedin_sso)
             if not logou:
                 return "pulada"
             time.sleep(2)
@@ -280,10 +283,11 @@ def _esta_na_pagina_login(page: Page) -> bool:
     return "signin" in url or "login" in url or "entrar" in url
 
 
-def _fazer_login_gupy(page: Page, perfil: dict, config: dict) -> bool:
+def _fazer_login_gupy(page: Page, perfil: dict, config: dict,
+                      sem_linkedin_sso: bool = False) -> bool:
     """
     Tenta logar no Gupy. Ordem de prioridade:
-    1. LinkedIn SSO (usa sessão LinkedIn já autenticada — sem senha)
+    1. LinkedIn SSO — PULADO se sem_linkedin_sso=True (Executar Fila não deve abrir LinkedIn)
     2. Email + Senha (se configurado em perfil.yaml > credenciais_ats > gupy)
     3. Pede intervenção ao usuário
     Retorna True se logou com sucesso.
@@ -291,31 +295,26 @@ def _fazer_login_gupy(page: Page, perfil: dict, config: dict) -> bool:
     logger.info("  Gupy: página de login detectada — tentando autenticar...")
     _fechar_popups(page)
 
-    # ── Estratégia 1: LinkedIn SSO ─────────────────────────────────────────
-    try:
-        btn_li = page.query_selector("button:has-text('LinkedIn'), a:has-text('LinkedIn')")
-        if btn_li and btn_li.is_visible():
-            logger.info("  Gupy: clicando botão LinkedIn...")
-            btn_li.click()
-            time.sleep(3)
-
-            # LinkedIn OAuth: dados já preenchidos, só precisa clicar "Entrar"
-            _clicar_entrar_linkedin_oauth(page)
-
-            # Aguarda redirect de volta ao Gupy (até 15s)
-            for _ in range(30):
-                time.sleep(0.5)
-                if "gupy.io" in page.url and not _esta_na_pagina_login(page):
-                    logger.info(f"  Gupy: login LinkedIn OK. URL: {page.url}")
-                    _fechar_popups(page)
-                    return True
-            logger.info("  Gupy: LinkedIn SSO não concluiu em 15s.")
-    except Exception as e:
-        logger.debug(f"  Gupy: erro LinkedIn SSO: {e}")
-
-    # Volta para a página de login se o LinkedIn SSO falhou
-    if _esta_na_pagina_login(page) is False and "signin" not in page.url:
-        pass  # pode ter navegado para outra coisa, continua
+    # ── Estratégia 1: LinkedIn SSO (pulado no Executar Fila) ──────────────
+    if sem_linkedin_sso:
+        logger.info("  Gupy: LinkedIn SSO desativado (Executar Fila). Tentando email/senha...")
+    else:
+        try:
+            btn_li = page.query_selector("button:has-text('LinkedIn'), a:has-text('LinkedIn')")
+            if btn_li and btn_li.is_visible():
+                logger.info("  Gupy: clicando botão LinkedIn...")
+                btn_li.click()
+                time.sleep(3)
+                _clicar_entrar_linkedin_oauth(page)
+                for _ in range(30):
+                    time.sleep(0.5)
+                    if "gupy.io" in page.url and not _esta_na_pagina_login(page):
+                        logger.info(f"  Gupy: login LinkedIn OK. URL: {page.url}")
+                        _fechar_popups(page)
+                        return True
+                logger.info("  Gupy: LinkedIn SSO não concluiu em 15s.")
+        except Exception as e:
+            logger.debug(f"  Gupy: erro LinkedIn SSO: {e}")
 
     # ── Estratégia 2: Email + Senha ────────────────────────────────────────
     creds = perfil.get("credenciais_ats", {}).get("gupy", {})
@@ -425,9 +424,15 @@ def _preencher_passo(page: Page, perfil: dict, config: dict, resp_mod) -> None:
                 pass
 
     # Campos de texto / número
-    for inp in page.query_selector_all("input[type='text'], input[type='email'], input[type='tel'], input[type='number'], textarea"):
+    # OBS: o Gupy usa type="input" (inválido → tratado como text) em alguns campos
+    # como a pretensão salarial. Por isso varremos todos os <input> e filtramos por tipo.
+    _TIPOS_PULAR = {"checkbox", "radio", "file", "submit", "button", "hidden", "reset", "image"}
+    for inp in page.query_selector_all("input, textarea"):
         try:
             if not inp.is_visible() or not inp.is_enabled():
+                continue
+            itype = (inp.get_attribute("type") or "text").lower()
+            if itype in _TIPOS_PULAR:
                 continue
             if inp.input_value().strip():
                 continue
@@ -442,7 +447,10 @@ def _preencher_passo(page: Page, perfil: dict, config: dict, resp_mod) -> None:
             if not v:
                 v = resp_mod.resolver(label)
             if v:
+                logger.info(f"  Gupy campo texto: '{label[:50]}' → '{str(v)[:40]}'")
                 _digitar(inp, str(v))
+            else:
+                logger.info(f"  Gupy campo texto sem resposta: '{label[:50]}'")
         except Exception:
             pass
 
@@ -464,8 +472,11 @@ def _preencher_passo(page: Page, perfil: dict, config: dict, resp_mod) -> None:
             if label and opcoes:
                 resposta = resp_mod.resolver(label, opcoes=opcoes, tipo="select")
                 if resposta:
+                    logger.info(f"  Gupy select: '{label[:50]}' → '{resposta[:40]}'")
                     sel_el.select_option(label=resposta)
                     time.sleep(0.4)
+                else:
+                    logger.info(f"  Gupy select sem resposta: '{label[:50]}' opcoes={opcoes[:3]}")
         except Exception:
             pass
 
@@ -505,18 +516,21 @@ def _preencher_passo(page: Page, perfil: dict, config: dict, resp_mod) -> None:
                 if (!r.offsetParent && !r.closest('[style*="visible"]')) return;
                 const name = r.name || r.id || 'g_' + Math.random();
                 if (!map[name]) map[name] = {radios: [], pergunta: ''};
-                // Texto da opção: label[for] → parentElement → closest label
+                // Texto da opção: closest label (Gupy) → label[for] → parentElement
                 let optText = '';
-                if (r.id) {
+                const lblPai = r.closest('label');
+                if (lblPai) optText = lblPai.innerText.trim();
+                if (!optText && r.id) {
                     const l = document.querySelector("label[for='" + r.id + "']");
                     if (l) optText = l.innerText.trim();
                 }
                 if (!optText && r.parentElement) optText = r.parentElement.innerText.trim();
-                map[name].radios.push({id: r.id, value: r.value, checked: r.checked, optText});
+                map[name].radios.push({id: r.id, name: r.name, value: r.value, checked: r.checked, optText});
             });
             // Para cada grupo, sobe o DOM até encontrar o texto da pergunta
             Object.values(map).forEach(g => {
-                const first = document.getElementById(g.radios[0]?.id);
+                const first = document.querySelector("input[name='" + g.radios[0]?.name + "']")
+                            || document.getElementById(g.radios[0]?.id);
                 if (!first) return;
                 let p = first.parentElement;
                 for (let i = 0; i < 15 && p; i++, p = p.parentElement) {
@@ -561,18 +575,68 @@ def _preencher_passo(page: Page, perfil: dict, config: dict, resp_mod) -> None:
                 if resposta:
                     alvo = resposta.strip().upper()
                     for r_info in radios_info:
-                        if r_info.get("optText", "").strip().upper() == alvo:
-                            if r_info.get("id"):
-                                el = page.query_selector(f"#{r_info['id']}")
-                                if el:
-                                    el.click()
-                                    logger.info(f"  Gupy radio: '{alvo}' selecionado")
-                                    time.sleep(0.5)
-                                    break
+                        if r_info.get("optText", "").strip().upper() != alvo:
+                            continue
+                        if _clicar_radio_gupy(page, r_info):
+                            logger.info(f"  Gupy radio: '{alvo}' selecionado")
+                            time.sleep(0.5)
+                        break
             except Exception:
                 pass
     except Exception:
         pass
+
+
+def _clicar_radio_gupy(page: Page, r_info: dict) -> bool:
+    """
+    Clica um radio do Gupy. Os radios das "perguntas da empresa" NÃO têm id;
+    são identificados por name + value. A <input> em si fica escondida atrás de
+    um <span>/<svg>, então clicamos no <label> que a envolve (clique visível).
+    Ordem: label que contém o input (name+value) → input direto → id.
+    """
+    name = r_info.get("name") or ""
+    value = r_info.get("value") or ""
+    rid = r_info.get("id") or ""
+
+    # 1) Clica no <label> que envolve o input correto (clique no elemento visível)
+    if name and value:
+        try:
+            ok = page.evaluate(
+                """([n, v]) => {
+                    const inp = document.querySelector(
+                        "input[type='radio'][name='" + n + "'][value='" + v + "']");
+                    if (!inp) return false;
+                    const lbl = inp.closest('label') || inp;
+                    lbl.click();
+                    return true;
+                }""",
+                [name, value],
+            )
+            if ok:
+                return True
+        except Exception:
+            pass
+
+    # 2) Clica diretamente no input via seletor name+value
+    if name and value:
+        try:
+            el = page.query_selector(f"input[type='radio'][name='{name}'][value='{value}']")
+            if el:
+                el.click(force=True)
+                return True
+        except Exception:
+            pass
+
+    # 3) Fallback por id (estruturas que tenham id)
+    if rid:
+        try:
+            el = page.query_selector(f"#{rid}")
+            if el:
+                el.click()
+                return True
+        except Exception:
+            pass
+    return False
 
 
 def _obter_label_gupy(page: Page, el) -> str:

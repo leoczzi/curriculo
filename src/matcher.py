@@ -168,6 +168,10 @@ SINONIMOS = {
     # formação
     "degree": "graduacao", "graduation": "graduacao", "education": "graduacao",
     "formacao": "graduacao", "graduacao": "graduacao",
+    "school": "escola", "university": "escola", "college": "escola",
+    "institution": "escola", "instituicao": "escola",
+    "discipline": "disciplina", "major": "disciplina", "course": "disciplina",
+    "escolaridade": "escolaridade",
     # mudança / presencial
     "relocate": "mudanca", "relocation": "mudanca", "mudar": "mudanca", "mudanca": "mudanca",
     "onsite": "presencial", "office": "presencial", "presencial": "presencial",
@@ -366,12 +370,30 @@ def buscar_resposta(pergunta: str, base: dict, opcoes=None,
 
     candidatos.sort(reverse=True, key=lambda x: x[0])
 
+    # Tokens de unidade de tempo presentes na pergunta atual
+    # Impede que "ano da data de término" case com "mês da data de término" e vice-versa
+    _TK_ANO = {"ano", "anos", "year", "years"}
+    _TK_MES = {"mes", "meses", "month", "months"}
+    p_tks = set(normalizar_texto(pergunta).split())
+    p_tem_ano = bool(p_tks & _TK_ANO)
+    p_tem_mes = bool(p_tks & _TK_MES)
+
     rejeitados = []
     for score, chave in candidatos:
         if score < threshold:
             break
         resposta = str(base[chave])
         tr = tipo_resposta(resposta)
+
+        # Guard de unidade de tempo: ano ≠ mês
+        if p_tem_ano or p_tem_mes:
+            c_tks = set(normalizar_texto(chave).split())
+            c_tem_ano = bool(c_tks & _TK_ANO)
+            c_tem_mes = bool(c_tks & _TK_MES)
+            if (p_tem_ano and c_tem_mes) or (p_tem_mes and c_tem_ano):
+                rejeitados.append((chave, resposta, f"unidade_tempo({['ano','mes'][p_tem_mes]}≠{['mes','ano'][p_tem_mes]})", score))
+                continue
+
         if _compativel(esperado, tr, resposta, opcoes):
             final = resposta
             if opcoes:

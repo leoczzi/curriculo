@@ -26,17 +26,16 @@ busca:
   nivel_senioridade: ''
 candidatura:
   max_por_execucao: 10
-  max_por_dia: 10
+  max_por_dia: 100
   modo: automatico
-  max_paralelo: 5
+  max_paralelo: 1
 comportamento:
-  atraso_min: 3.0
-  atraso_max: 7.0
+  atraso_min: 3
+  atraso_max: 7
   pausa_entre_vagas_min: 10
   pausa_entre_vagas_max: 20
   digitar_devagar: true
   delay_por_caractere: 0.05
-  aviso_sonoro_apos_puladas: 5
 modo_trabalho:
   remoto: true
   hibrido: true
@@ -48,3 +47,6 @@ formatos_candidatura:
   greenhouse: true
   gupy: true
   buscar_sem_easy_apply: false
+anti_duplicata:
+  por_similaridade_titulo: true
+  meses_para_reaplicar: 2   # após N meses, a mesma vaga/empresa é tratada como nova

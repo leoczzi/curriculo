@@ -19,6 +19,7 @@ sys.path.insert(0, str(BASE_DIR))
 
 from src.utils import configurar_logging, aguardar, WEB_MODE, write_web_msg
 from src.utils import register_tab, unregister_tab, set_tab_context, abas_aguardando_intervencao
+from src.utils import set_live_page, iniciar_screenshot_worker, parar_screenshot_worker, send_screenshot
 from src.browser import criar_contexto, fechar as fechar_browser
 from src.login import garantir_login
 from src import rastreamento
@@ -251,6 +252,14 @@ def main() -> None:
                         help="Número de abas em paralelo (0 = usa o config)")
     parser.add_argument("--debug-url", type=str, default="", metavar="URL",
                         help="Debug: testa uma URL específica (preenche mas aguarda aprovação)")
+    parser.add_argument("--buscar-apenas", action="store_true",
+                        help="Só busca e enfileira vagas externas — sem automação")
+    parser.add_argument("--executar-fila", action="store_true",
+                        help="Processa itens aprovados da fila (Greenhouse/Gupy) sem busca no LinkedIn")
+    parser.add_argument("--dominios", type=str, default="",
+                        help="Domínios a processar na fila, separados por vírgula (ex: gupy,greenhouse)")
+    parser.add_argument("--apenas-simp", action="store_true",
+                        help="Candidatura Simplificada apenas — não processa fila prévia")
     args = parser.parse_args()
 
     logger = configurar_logging()
@@ -260,6 +269,127 @@ def main() -> None:
         console.print("[yellow]Modo DRY-RUN ativo.[/yellow]\n")
 
     verificar_pre_requisitos()
+
+    # ── Modo busca apenas: coleta links externos sem automação ────────────────
+    if args.buscar_apenas:
+        config = carregar_config(max_cand=args.max, keywords=args.keywords)
+        config.setdefault("formatos_candidatura", {})["buscar_sem_easy_apply"] = True
+        pw = context = page = None
+        try:
+            pw, context, page = criar_contexto()
+            set_live_page(page)
+            iniciar_screenshot_worker(intervalo=3.0)
+            garantir_login(page)
+            logger.info("Executar Busca: coletando links externos...")
+            if WEB_MODE:
+                write_web_msg({"type": "log",
+                               "message": "Executar Busca: coletando vagas...", "level": "info"})
+            busca_mod.coletar_vagas(page, config)
+            contagem = fila_mod.contagem()
+            if WEB_MODE:
+                write_web_msg({"type": "fila_atualizada", "contagem": contagem})
+                write_web_msg({"type": "busca_concluida", "contagem": contagem})
+        except Exception as e:
+            logger.exception(f"Erro na busca: {e}")
+            if WEB_MODE:
+                write_web_msg({"type": "log",
+                               "message": f"Erro na busca: {e}", "level": "error"})
+        finally:
+            parar_screenshot_worker()
+            rastreamento.fechar()
+            if pw and context:
+                fechar_browser(pw, context)
+        return
+
+    # ── Modo executar fila: processa aprovados com filtro de domínio ──────────
+    if args.executar_fila:
+        dominios = [d.strip() for d in args.dominios.split(",") if d.strip()] if args.dominios else []
+        config = carregar_config(dry_run=args.dry_run, max_cand=args.max)
+        pw = context = page = None
+        try:
+            pw, context, page = criar_contexto()
+            set_live_page(page)
+            iniciar_screenshot_worker(intervalo=3.0)
+            aprovadas = fila_mod.listar(status="aprovado", dominios=dominios or None)
+            logger.info(f"Executar Fila: {len(aprovadas)} item(s) aprovados"
+                        + (f" [{', '.join(dominios)}]" if dominios else ""))
+            if WEB_MODE:
+                write_web_msg({"type": "log",
+                               "message": f"Executar Fila: {len(aprovadas)} vaga(s) para processar"
+                                          + (f" ({', '.join(dominios)})" if dominios else ""),
+                               "level": "info"})
+            resultados: dict = {}
+            tab_id_f = uuid.uuid4().hex[:8]
+            set_tab_context(tab_id_f, register_tab(tab_id_f))
+            with open(BASE_DIR / "config" / "perfil.yaml", encoding="utf-8") as _pf:
+                _perfil_fila = yaml.safe_load(_pf) or {}
+            from src.greenhouse import e_greenhouse, candidatar_greenhouse
+            from src.gupy import e_gupy, candidatar_gupy
+            for item in aprovadas:
+                if STOP_FLAG.exists():
+                    break
+                url_ext = item.get("url_externa") or item.get("url") or ""
+                titulo = item.get("titulo", "")
+                empresa = item.get("empresa", "")
+                logger.info(f"  Fila: {titulo} @ {empresa} → {url_ext[:60]}")
+                if WEB_MODE:
+                    write_web_msg({"type": "log",
+                                   "message": f"Processando: {titulo} @ {empresa}",
+                                   "level": "info"})
+
+                # Dedup cross-ATS: já apliquei a essa função/empresa em qualquer fonte?
+                if config.get("anti_duplicata", {}).get("por_similaridade_titulo", True):
+                    _meses = config.get("anti_duplicata", {}).get("meses_para_reaplicar", 2)
+                    _dup = rastreamento.ja_aplicou_semelhante(titulo, empresa, meses_reaplicar=_meses)
+                    if _dup:
+                        logger.info(f"  Fila: DUPLICATA cross-ATS — já enviei para "
+                                    f"'{_dup['titulo']}' @ {_dup['empresa']} em {_dup['data']}. Pulando.")
+                        if WEB_MODE:
+                            write_web_msg({"type": "log",
+                                           "message": f"Pulando duplicata: {titulo} (já enviado em {_dup['data']})",
+                                           "level": "warning"})
+                        resultados["duplicada"] = resultados.get("duplicada", 0) + 1
+                        fila_mod.marcar_processado(item["job_id"])
+                        continue
+
+                try:
+                    if e_greenhouse(url_ext):
+                        st = candidatar_greenhouse(page, url_ext, _perfil_fila, config,
+                                                   dry_run=args.dry_run)
+                    elif e_gupy(url_ext):
+                        st = candidatar_gupy(page, url_ext, _perfil_fila, config,
+                                             dry_run=args.dry_run,
+                                             sem_linkedin_sso=True)
+                    else:
+                        st = "erro"
+                        logger.warning(f"  Domínio não suportado: {url_ext[:60]}")
+                except Exception as _e:
+                    st = "erro"
+                    logger.error(f"  Erro ao processar {url_ext[:60]}: {_e}")
+                resultados[st] = resultados.get(st, 0) + 1
+                send_screenshot(page)
+                if st == "enviada":
+                    # Registra no banco para dedup cross-ATS futuro
+                    if not args.dry_run:
+                        rastreamento.registrar(item["job_id"], titulo, empresa, "enviada")
+                    fila_mod.marcar_processado(item["job_id"])
+                elif st == "dry_run":
+                    fila_mod.marcar_processado(item["job_id"])
+                if st not in ("pulada", "duplicada"):
+                    aguardar(config, extra=True, page=page)
+            unregister_tab(tab_id_f)
+            if WEB_MODE:
+                write_web_msg({"type": "fila_atualizada", "contagem": fila_mod.contagem()})
+                write_web_msg({"type": "done", "results": resultados})
+        except Exception as e:
+            logger.exception(f"Erro no executar fila: {e}")
+        finally:
+            parar_screenshot_worker()
+            rastreamento.fechar()
+            if pw and context:
+                fechar_browser(pw, context)
+        return
+
     config = carregar_config(dry_run=args.dry_run, max_cand=args.max,
                              keywords=args.keywords, paralelo=args.paralelo)
 
@@ -270,13 +400,21 @@ def main() -> None:
 
     hoje = rastreamento.candidaturas_hoje()
     if hoje >= max_dia and not dry_run:
-        console.print(f"[yellow]Limite diário atingido ({hoje}/{max_dia}).[/yellow]")
+        msg = f"Limite diário atingido ({hoje}/{max_dia}). Bot encerrado."
+        logger.warning(msg)
+        if WEB_MODE:
+            write_web_msg({"type": "log", "message": msg, "level": "warning"})
+            write_web_msg({"type": "done", "results": {}})
         sys.exit(0)
 
     disponivel_hoje = max_dia - hoje
     limite = min(max_exec, disponivel_hoje) if not dry_run else max_exec
     if limite <= 0:
-        console.print("[yellow]Limite diário atingido.[/yellow]")
+        msg = f"Limite diário atingido ({hoje}/{max_dia}). Bot encerrado."
+        logger.warning(msg)
+        if WEB_MODE:
+            write_web_msg({"type": "log", "message": msg, "level": "warning"})
+            write_web_msg({"type": "done", "results": {}})
         sys.exit(0)
 
     logger.info(f"Limite: {limite} candidaturas | Paralelo: {max_paralelo} aba(s)")
@@ -288,36 +426,86 @@ def main() -> None:
 
     try:
         pw, context, page = criar_contexto()
-        garantir_login(page)
+        set_live_page(page)
+        iniciar_screenshot_worker(intervalo=3.0)
 
         # ── Modo debug: testa uma URL específica ──────────────────────────────
         if args.debug_url:
             import re as _re
-            m = _re.search(r'currentJobId=(\d+)|/jobs/view/(\d+)', args.debug_url)
-            job_id = (m.group(1) or m.group(2)) if m else "debug"
-            vaga_debug = {
-                "job_id": job_id,
-                "titulo": f"[DEBUG] job {job_id}",
-                "empresa": "Debug",
-                "url": f"https://www.linkedin.com/jobs/view/{job_id}/",
-            }
-            logger.info(f"Modo DEBUG: testando job_id={job_id}")
-            if WEB_MODE:
-                write_web_msg({"type": "log",
-                               "message": f"Debug: testando {vaga_debug['url']}",
-                               "level": "info"})
+            from src.greenhouse import e_greenhouse, candidatar_greenhouse
+            from src.gupy import e_gupy, candidatar_gupy
+
+            debug_url = args.debug_url.strip()
+
+            # URL de ATS direto → NÃO abre o LinkedIn (evita ban)
+            _ats_direto = e_greenhouse(debug_url) or e_gupy(debug_url)
+            if not _ats_direto:
+                garantir_login(page)
             tab_id_d = uuid.uuid4().hex[:8]
             set_tab_context(tab_id_d, register_tab(tab_id_d))
-            status = candidatar_com_page(page, vaga_debug, config,
-                                          dry_run=False, debug_mode=True)
+
+            # Carrega perfil (necessário para handlers de ATS)
+            _perfil_path = BASE_DIR / "config" / "perfil.yaml"
+            with open(_perfil_path, encoding="utf-8") as _f:
+                _perfil = yaml.safe_load(_f) or {}
+
+            # URL direta de ATS (Greenhouse / Gupy) → chama o handler diretamente,
+            # sem passar pelo LinkedIn (evita ban e é mais rápido para testar)
+            if e_greenhouse(debug_url):
+                logger.info(f"Modo DEBUG (Greenhouse direto): {debug_url}")
+                if WEB_MODE:
+                    write_web_msg({"type": "log",
+                                   "message": f"Debug Greenhouse: {debug_url}",
+                                   "level": "info"})
+                status = candidatar_greenhouse(page, debug_url, _perfil, config,
+                                               dry_run=False, debug_mode=True)
+                send_screenshot(page)
+
+            elif e_gupy(debug_url):
+                logger.info(f"Modo DEBUG (Gupy direto): {debug_url}")
+                if WEB_MODE:
+                    write_web_msg({"type": "log",
+                                   "message": f"Debug Gupy: {debug_url}",
+                                   "level": "info"})
+                status = candidatar_gupy(page, debug_url, _perfil, config,
+                                         dry_run=False, debug_mode=True)
+                send_screenshot(page)
+
+            else:
+                # URL do LinkedIn (comportamento original)
+                m = _re.search(r'currentJobId=(\d+)|/jobs/view/(\d+)', debug_url)
+                job_id = (m.group(1) or m.group(2)) if m else "debug"
+                vaga_debug = {
+                    "job_id": job_id,
+                    "titulo": f"[DEBUG] job {job_id}",
+                    "empresa": "Debug",
+                    "url": f"https://www.linkedin.com/jobs/view/{job_id}/",
+                }
+                logger.info(f"Modo DEBUG (LinkedIn): testando job_id={job_id}")
+                if WEB_MODE:
+                    write_web_msg({"type": "log",
+                                   "message": f"Debug: testando {vaga_debug['url']}",
+                                   "level": "info"})
+                status = candidatar_com_page(page, vaga_debug, config,
+                                              dry_run=False, debug_mode=True)
+
             unregister_tab(tab_id_d)
             logger.info(f"Debug concluído: status={status}")
             if WEB_MODE:
                 write_web_msg({"type": "done", "results": {status: 1}})
             return   # encerra sem busca normal
 
-        # ── Processa vagas aprovadas da fila primeiro ─────────────────────────
-        aprovadas = fila_mod.listar(status="aprovado")
+        # Fluxo normal: verifica login do LinkedIn antes de buscar vagas
+        garantir_login(page)
+
+        # --apenas-simp: força f_AL=true e desativa detecção de externos
+        if args.apenas_simp:
+            fmt = config.setdefault("formatos_candidatura", {})
+            fmt["easy_apply"] = True
+            fmt["buscar_sem_easy_apply"] = False
+
+        # ── Processa vagas aprovadas da fila primeiro (não em modo --apenas-simp) ──
+        aprovadas = [] if args.apenas_simp else fila_mod.listar(status="aprovado")
         if aprovadas:
             logger.info(f"Processando {len(aprovadas)} vaga(s) aprovadas da fila...")
             if WEB_MODE:
@@ -351,10 +539,16 @@ def main() -> None:
         vagas = busca_mod.coletar_vagas(page, config)
 
         if not vagas:
-            console.print("[yellow]Nenhuma vaga encontrada.[/yellow]")
+            try:
+                console.print("[yellow]Nenhuma vaga encontrada.[/yellow]")
+            except Exception:
+                logger.info("Nenhuma vaga encontrada.")
             return
 
-        console.print(f"\n[green]{len(vagas)} vagas encontradas.[/green] Iniciando...\n")
+        try:
+            console.print(f"\n[green]{len(vagas)} vagas encontradas.[/green] Iniciando...\n")
+        except Exception:
+            logger.info(f"{len(vagas)} vagas encontradas. Iniciando...")
 
         if max_paralelo > 1 and len(vagas) > 1:
             # ── Modo paralelo ─────────────────────────────────────────────────
@@ -384,11 +578,12 @@ def main() -> None:
 
                 status = candidatar_com_page(page, vaga, config, dry_run=dry_run)
                 resultados[status] = resultados.get(status, 0) + 1
+                send_screenshot(page)
 
                 if status in ("enviada", "dry_run"):
                     candidatadas += 1
                 if status not in ("pulada", "duplicada"):
-                    aguardar(config, extra=True)
+                    aguardar(config, extra=True, page=page)
 
             unregister_tab(tab_id)
 
@@ -397,6 +592,7 @@ def main() -> None:
     except Exception as e:
         logger.exception(f"Erro fatal: {e}")
     finally:
+        parar_screenshot_worker()
         rastreamento.fechar()
         if pw and context:
             fechar_browser(pw, context)

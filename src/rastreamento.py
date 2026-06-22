@@ -2,7 +2,7 @@ import re
 import sqlite3
 import logging
 import threading
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 from rapidfuzz import fuzz
@@ -68,13 +68,28 @@ def ja_aplicou(job_id: str) -> bool:
         return row is not None
 
 
+def _dias_desde(data_str: str) -> float | None:
+    """Quantos dias desde a data registrada (YYYY-MM-DD). None se inválida."""
+    if not data_str:
+        return None
+    try:
+        d = datetime.strptime(data_str[:10], "%Y-%m-%d").date()
+        return (date.today() - d).days
+    except Exception:
+        return None
+
+
 def ja_aplicou_semelhante(
-    titulo: str, empresa: str, limiar_titulo: int = 88, limiar_empresa: int = 90
+    titulo: str, empresa: str, limiar_titulo: int = 88, limiar_empresa: int = 90,
+    meses_reaplicar: float = 0,
 ) -> dict | None:
     """
     Verifica se já houve candidatura ENVIADA para a mesma empresa com um título
-    muito semelhante (mesma função reposta com outro job_id). Evita candidatar
-    duas vezes à mesma vaga — algo que prejudica na seleção.
+    muito semelhante (mesma função reposta com outro job_id, possivelmente em
+    OUTRO site/ATS). Evita candidatar duas vezes à mesma vaga.
+
+    meses_reaplicar > 0: candidaturas mais antigas que esse número de meses são
+    IGNORADAS — ou seja, a vaga é tratada como nova e pode ser reaplicada.
 
     Retorna o registro encontrado (dict) ou None.
     """
@@ -82,6 +97,7 @@ def ja_aplicou_semelhante(
         return None
     emp_n = normalizar_texto(empresa)
     tit_n = normalizar_texto(titulo)
+    limite_dias = meses_reaplicar * 30 if meses_reaplicar and meses_reaplicar > 0 else None
     placeholders = ",".join("?" for _ in STATUS_ENVIADOS)
     with _db_lock:
         conn = _get_conn()
@@ -93,8 +109,19 @@ def ja_aplicou_semelhante(
 
     nivel_novo = _nivel(tit_n)
     for jid, t, e, st, d in rows:
-        # empresa precisa ser (quase) a mesma
-        score_emp = fuzz.token_sort_ratio(normalizar_texto(e), emp_n)
+        # Janela de reaplicação: candidatura antiga não conta como duplicata
+        if limite_dias is not None:
+            dias = _dias_desde(d)
+            if dias is not None and dias > limite_dias:
+                continue
+        # empresa precisa ser (quase) a mesma.
+        # token_set_ratio reconhece subconjuntos ("Atento" ⊂ "Atento TI" = 100),
+        # comum quando o mesmo empregador aparece com nome diferente entre sites.
+        e_n = normalizar_texto(e)
+        score_emp = max(
+            fuzz.token_sort_ratio(e_n, emp_n),
+            fuzz.token_set_ratio(e_n, emp_n),
+        )
         if score_emp < limiar_empresa:
             continue
         # níveis de senioridade diferentes => vagas distintas (não é duplicata)
@@ -108,6 +135,7 @@ def ja_aplicou_semelhante(
             return {
                 "job_id": jid, "titulo": t, "empresa": e, "status": st,
                 "data": d, "score_titulo": score_tit, "score_empresa": score_emp,
+                "dias_atras": _dias_desde(d),
             }
     return None
 

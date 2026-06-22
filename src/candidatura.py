@@ -73,6 +73,34 @@ class ContaBloqueada(Exception):
 _easy_apply_bloqueado: bool = False
 
 
+_TOKENS_ESCOPO_CAND = {"cientista", "dados", "data", "scientist", "ciencia", "science",
+                       "ml", "analytics", "ia", "ai", "llm", "nlp"}
+_STOPWORDS_CARGO_CAND = {
+    "developer", "desenvolvedor", "engineer", "engenheiro", "senior",
+    "specialist", "especialista", "manager", "gerente", "lead", "junior",
+    "staff", "principal", "analyst", "analista",
+}
+
+
+def _titulo_tem_keywords(titulo: str, keywords: list) -> bool:
+    """True se o título tem tokens relevantes de qualquer palavra-chave configurada."""
+    if not titulo:
+        return False
+    titulo_n = normalizar_texto(titulo)
+    # Critério 1: tokens de domínio
+    if any(tok in titulo_n.split() for tok in _TOKENS_ESCOPO_CAND):
+        return True
+    # Critério 2: tokens específicos das keywords (excluindo genéricos)
+    if not keywords:
+        return False
+    titulo_tokens = set(titulo_n.split())
+    for kw in keywords:
+        kw_tokens = set(normalizar_texto(kw).split()) - _STOPWORDS_CARGO_CAND
+        if kw_tokens & titulo_tokens:
+            return True
+    return False
+
+
 def bloquear_easy_apply() -> None:
     global _easy_apply_bloqueado
     _easy_apply_bloqueado = True
@@ -347,7 +375,8 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict,
     #    O sinal nativo do LinkedIn (passo 3, abaixo) é o principal; este é um reforço
     #    para reposts que o LinkedIn não marca. Configurável em config.yaml.
     if not debug_mode and config.get("anti_duplicata", {}).get("por_similaridade_titulo", True):
-        dup = rastreamento.ja_aplicou_semelhante(titulo, empresa)
+        meses = config.get("anti_duplicata", {}).get("meses_para_reaplicar", 2)
+        dup = rastreamento.ja_aplicou_semelhante(titulo, empresa, meses_reaplicar=meses)
         if dup:
             logger.info(
                 f"Pulando (DUPLICATA por similaridade — já enviei para '{dup['titulo']}' @ "
@@ -376,9 +405,44 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict,
     atualizar_job_contexto(titulo, empresa)
 
     try:
-        page.goto(vaga["url"], timeout=30000, wait_until="domcontentloaded")
-        logger.info("  Página da vaga carregada, aguardando botão de candidatura...")
-        time.sleep(4)  # a UI nova demora a renderizar o botão
+        # Navega para o LinkedIn Jobs com a vaga em destaque no painel lateral.
+        # Isso é mais visual que ir direto para /jobs/view/ID/ — o usuário vê
+        # a lista de resultados com a vaga selecionada e o bot clicando nela.
+        url_com_job = f"https://www.linkedin.com/jobs/search/?currentJobId={job_id}&f_AL=true"
+        page.goto(url_com_job, timeout=30000, wait_until="domcontentloaded")
+        logger.info("  Lista de vagas carregada, localizando card...")
+        time.sleep(random.uniform(2, 3))
+
+        # Tenta clicar no card da vaga na lista lateral (visível para o usuário)
+        SEL_CARD_JOB = [
+            f"[data-occludable-job-id='{job_id}'] a.job-card-container__link",
+            f"[data-occludable-job-id='{job_id}'] a.job-card-list__title--link",
+            f"[data-occludable-job-id='{job_id}']",
+            f"[data-job-id='{job_id}'] a",
+            f"li[data-occludable-job-id='{job_id}']",
+        ]
+        clicou_card = False
+        for sel in SEL_CARD_JOB:
+            try:
+                card_el = page.query_selector(sel)
+                if card_el and card_el.is_visible():
+                    card_el.scroll_into_view_if_needed()
+                    time.sleep(random.uniform(0.4, 0.8))
+                    card_el.click()
+                    logger.info("  Card clicado — aguardando painel de detalhes.")
+                    time.sleep(random.uniform(1.5, 2.5))
+                    clicou_card = True
+                    break
+            except Exception:
+                pass
+
+        if not clicou_card:
+            # Fallback: navega direto para a página da vaga
+            logger.info("  Card não visível na lista — abrindo página da vaga diretamente.")
+            page.goto(vaga["url"], timeout=30000, wait_until="domcontentloaded")
+            time.sleep(random.uniform(2, 3))
+
+        logger.info("  Aguardando botão de candidatura...")
 
         # 3) Sinal NATIVO do LinkedIn: a própria página diz se você já se candidatou.
         if _ja_candidatado(page):
@@ -611,36 +675,74 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict,
         return status_reg
 
     except VagaNaoEasyApply as e:
-        # Em debug_mode, tenta botão externo antes de desistir
-        if debug_mode:
-            url_ext = _tentar_botao_apply_externo(page)
-            if url_ext:
-                # Reutiliza o handler de VagaRedirecionada com debug_mode
-                try:
-                    raise VagaRedirecionada(url_ext)
-                except VagaRedirecionada as vr:
-                    # replica o bloco do except VagaRedirecionada abaixo
-                    from .greenhouse import e_greenhouse, candidatar_greenhouse
-                    from .gupy import e_gupy, candidatar_gupy
-                    fmt = config.get("formatos_candidatura", {})
-                    prf = respostas._perfil or {}
-                    if fmt.get("greenhouse", True) and e_greenhouse(url_ext):
-                        st = candidatar_greenhouse(page, url_ext, prf, config, debug_mode=True)
-                        return st
-                    if fmt.get("gupy", True) and e_gupy(url_ext):
-                        st = candidatar_gupy(page, url_ext, prf, config, debug_mode=True)
-                        return st
-                    # ATS desconhecido: navega e mostra debug_review
-                    logger.info(f"  [DEBUG] ATS desconhecido, abrindo URL: {url_ext}")
-                    page.goto(url_ext, wait_until="domcontentloaded", timeout=30000)
-                    time.sleep(2)
-                    if WEB_MODE:
-                        write_web_msg({"type": "debug_review",
-                                       "vaga": {"titulo": titulo, "empresa": empresa,
-                                                "url": url_ext}})
-                        resp = read_web_response()
-                        return "pulada" if resp.get("action") == "skip" else "redirecionado"
-                    return "redirecionado"
+        url_ext = _tentar_botao_apply_externo(page)
+        if url_ext:
+            from .greenhouse import e_greenhouse, candidatar_greenhouse
+            from .gupy import e_gupy, candidatar_gupy
+            formatos_v = config.get("formatos_candidatura", {})
+            perfil_v = respostas._perfil or {}
+            if not perfil_v:
+                respostas._carregar()
+                perfil_v = respostas._perfil or {}
+
+            if formatos_v.get("greenhouse", True) and e_greenhouse(url_ext):
+                st = candidatar_greenhouse(page, url_ext, perfil_v, config,
+                                           dry_run=False if debug_mode else dry_run,
+                                           debug_mode=debug_mode)
+                _registrar(job_id, titulo, empresa, st)
+                if WEB_MODE:
+                    write_web_msg({"type": "log",
+                                   "message": f"Greenhouse ({st}): {titulo} @ {empresa}",
+                                   "level": "info" if st == "enviada" else "warning"})
+                return st
+
+            if formatos_v.get("gupy", True) and e_gupy(url_ext):
+                st = candidatar_gupy(page, url_ext, perfil_v, config,
+                                     False if debug_mode else dry_run)
+                _registrar(job_id, titulo, empresa, st)
+                if WEB_MODE:
+                    write_web_msg({"type": "log",
+                                   "message": f"Gupy ({st}): {titulo} @ {empresa}",
+                                   "level": "info" if st == "enviada" else "warning"})
+                return st
+
+            if debug_mode:
+                logger.info(f"  [DEBUG] ATS desconhecido, abrindo URL: {url_ext}")
+                page.goto(url_ext, wait_until="domcontentloaded", timeout=30000)
+                time.sleep(2)
+                if WEB_MODE:
+                    write_web_msg({"type": "debug_review",
+                                   "vaga": {"titulo": titulo, "empresa": empresa,
+                                            "url": url_ext}})
+                    resp = read_web_response()
+                    return "pulada" if resp.get("action") == "skip" else "redirecionado"
+                return "redirecionado"
+
+            # ATS desconhecido em modo normal: enfileira com matching de keywords
+            try:
+                from urllib.parse import urlparse
+                dominio = urlparse(url_ext).netloc or url_ext[:40]
+            except Exception:
+                dominio = url_ext[:40]
+            motivo_ext = f"ATS externo: {dominio}"
+            from . import fila as fila_mod
+            palavras_v = config.get("busca", {}).get("palavras_chave", [])
+            if _titulo_tem_keywords(titulo, palavras_v):
+                adicionada = fila_mod.adicionar_aprovada(vaga, motivo_ext, url_ext)
+                nivel_v = "processamento"
+            else:
+                adicionada = fila_mod.adicionar(vaga, motivo_ext, url_ext)
+                nivel_v = "aprovação"
+            _salvar_redirecionada(vaga, url_ext)
+            _registrar(job_id, titulo, empresa, "redirecionado")
+            if WEB_MODE:
+                msg = (f"Fila de {nivel_v} (não-EA: {dominio}): {titulo} @ {empresa}"
+                       if adicionada else f"Link externo salvo: {titulo} @ {empresa}")
+                write_web_msg({"type": "log", "message": msg, "level": "warning"})
+                if adicionada:
+                    write_web_msg({"type": "fila_atualizada", "contagem": fila_mod.contagem()})
+            return "redirecionado"
+
         logger.info(f"Pulando (não é Easy Apply): {e}")
         if not debug_mode:
             _registrar(job_id, titulo, empresa, "pulada")
@@ -680,7 +782,7 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict,
                                "level": "info" if status == "enviada" else "warning"})
             return status
 
-        # ATS não suportado — adiciona à fila de aprovação com o link externo
+        # ATS não suportado — enfileira com matching de keywords
         try:
             from urllib.parse import urlparse
             dominio = urlparse(url_ext).netloc or url_ext[:40]
@@ -689,11 +791,17 @@ def candidatar_com_page(page: Page, vaga: dict, config: dict,
 
         motivo_fila = f"ATS externo: {dominio}"
         from . import fila as fila_mod
-        adicionada = fila_mod.adicionar(vaga, motivo=motivo_fila, url_externa=url_ext)
-        _salvar_redirecionada(vaga, url_ext)   # mantém no redirecionados.yaml também
+        palavras_r = config.get("busca", {}).get("palavras_chave", [])
+        if _titulo_tem_keywords(titulo, palavras_r):
+            adicionada = fila_mod.adicionar_aprovada(vaga, motivo=motivo_fila, url_externa=url_ext)
+            nivel_r = "processamento"
+        else:
+            adicionada = fila_mod.adicionar(vaga, motivo=motivo_fila, url_externa=url_ext)
+            nivel_r = "aprovação"
+        _salvar_redirecionada(vaga, url_ext)
         _registrar(job_id, titulo, empresa, "redirecionado")
         if WEB_MODE:
-            msg = (f"Adicionada à fila (ATS não configurado — {dominio}): {titulo} @ {empresa}"
+            msg = (f"Fila de {nivel_r} (ATS: {dominio}): {titulo} @ {empresa}"
                    if adicionada else
                    f"Link externo salvo: {titulo} @ {empresa}")
             write_web_msg({"type": "log", "message": msg, "level": "warning"})
@@ -901,20 +1009,28 @@ def _preencher_passo_atual(page: Page, config: dict) -> None:
     delay_char = comportamento.get("delay_por_caractere", 0.05)
 
     def _digitar_humano(inp, texto: str) -> None:
-        """Digita caractere a caractere com delays variáveis e micro-pausas — imita digitação humana."""
+        """Digita com delays log-normais e movimentos de mouse realistas."""
+        from src.utils import mover_mouse_humano, _lognormal
+        # Move mouse em curva até o campo antes de clicar
+        try:
+            box = inp.bounding_box()
+            if box:
+                mover_mouse_humano(page,
+                                   int(box["x"] + box["width"]  / 2),
+                                   int(box["y"] + box["height"] / 2))
+        except Exception:
+            pass
         inp.click()
         inp.fill("")
-        time.sleep(random.uniform(0.15, 0.4))  # pausa antes de começar a digitar
+        time.sleep(_lognormal(0.12, 0.45))
         for char in texto:
-            # Delay variável: maiúsculas e especiais levam um pouco mais
-            base = delay_char
-            variacao = random.uniform(-base * 0.3, base * 0.8)
-            d = max(0.02, base + variacao)
+            # Log-normal por caractere — mais humano que uniforme
+            d = max(0.018, _lognormal(delay_char * 0.6, delay_char * 1.8))
             inp.type(char, delay=int(d * 1000))
-            # Micro-pausa ocasional (simula pensar / erro e continuar)
-            if random.random() < 0.06:
-                time.sleep(random.uniform(0.15, 0.5))
-        time.sleep(random.uniform(0.1, 0.3))  # pausa após terminar o campo
+            # Micro-pausa ocasional (pensar / hesitar)
+            if random.random() < 0.05:
+                time.sleep(_lognormal(0.12, 0.55))
+        time.sleep(_lognormal(0.08, 0.35))
 
     # Upload de currículo — só se ainda não houver currículo selecionado na conta.
     # O LinkedIn geralmente já traz um currículo pré-anexado (cards de seleção),

@@ -20,7 +20,7 @@ import yaml
 import uvicorn
 from fastapi import FastAPI, File, UploadFile, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 
 BASE_DIR    = Path(__file__).parent
 CONFIG_PATH = BASE_DIR / "config" / "config.yaml"
@@ -83,6 +83,12 @@ async def ws_endpoint(websocket: WebSocket):
     try:
         while True:
             text = await websocket.receive_text()
+            # Keepalive ping — ignora, não repassa ao bot
+            try:
+                if json.loads(text).get("type") == "ping":
+                    continue
+            except Exception:
+                pass
             # Repassa mensagem do frontend para o stdin do bot
             if _bot_proc and _bot_proc.poll() is None and _bot_proc.stdin:
                 try:
@@ -111,6 +117,8 @@ async def start_bot(request: Request):
         args.extend(["--paralelo", str(int(data["paralelo"]))])
     if data.get("debug_url"):
         args.extend(["--debug-url", data["debug_url"]])
+    if data.get("apenas_simp"):
+        args.append("--apenas-simp")
 
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"] = "1"
@@ -164,6 +172,64 @@ def _enviar_resumo_final(msg_extra: str = "") -> None:
         _enqueue({"type": "log", "message": msg_extra, "level": "warning"})
     _enqueue({"type": "done", "results": resultados})
     _enqueue({"type": "status", "running": False})
+
+
+@app.post("/api/executar-fila")
+async def executar_fila(request: Request):
+    """Processa itens aprovados da fila com filtro de domínio (gupy, greenhouse…)."""
+    global _bot_proc
+    if _bot_proc and _bot_proc.poll() is None:
+        return {"error": "Bot já está em execução"}
+    data = await request.json()
+    dominios: list = data.get("dominios", [])
+
+    args_cmd = [sys.executable, str(BASE_DIR / "src" / "main.py"), "--executar-fila"]
+    if dominios:
+        args_cmd += ["--dominios", ",".join(dominios)]
+    if data.get("dry_run"):
+        args_cmd.append("--dry-run")
+    if data.get("max"):
+        args_cmd += ["--max", str(int(data["max"]))]
+
+    env = os.environ.copy()
+    env.update({"PYTHONUNBUFFERED": "1", "NO_COLOR": "1", "FORCE_COLOR": "0", "LINKEDIN_BOT_WEB": "1"})
+    _bot_proc = subprocess.Popen(args_cmd, cwd=str(BASE_DIR),
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, text=True, bufsize=1, env=env)
+    threading.Thread(target=_read_bot_output, daemon=True).start()
+    _enqueue({"type": "status", "running": True})
+    return {"ok": True}
+
+
+@app.post("/api/buscar")
+async def buscar_vagas():
+    """Executa apenas a busca: coleta links externos e enfileira, sem automação."""
+    global _bot_proc
+    if _bot_proc and _bot_proc.poll() is None:
+        return {"error": "Bot já está em execução"}
+
+    args_cmd = [sys.executable, str(BASE_DIR / "src" / "main.py"), "--buscar-apenas"]
+
+    env = os.environ.copy()
+    env["PYTHONUNBUFFERED"] = "1"
+    env["NO_COLOR"] = "1"
+    env["FORCE_COLOR"] = "0"
+    env["LINKEDIN_BOT_WEB"] = "1"
+
+    _bot_proc = subprocess.Popen(
+        args_cmd,
+        cwd=str(BASE_DIR),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+        env=env,
+    )
+
+    threading.Thread(target=_read_bot_output, daemon=True).start()
+    _enqueue({"type": "status", "running": True})
+    return {"ok": True}
 
 
 @app.post("/api/stop")
@@ -279,6 +345,22 @@ async def post_respostas(request: Request):
 async def get_fila():
     from src import fila
     return fila.listar()
+
+
+@app.post("/api/fila/adicionar-url")
+async def fila_adicionar_url(request: Request):
+    """Valida e adiciona URL diretamente à Fila de Execução (topo)."""
+    from src import fila
+    data = await request.json()
+    url = (data.get("url") or "").strip()
+    if not url:
+        return {"erro": "URL não informada."}
+    try:
+        resultado = fila.adicionar_url_manual(url)
+        _enqueue({"type": "fila_atualizada", "contagem": fila.contagem()})
+        return resultado
+    except ValueError as e:
+        return {"erro": str(e)}
 
 
 @app.post("/api/fila/{job_id}/aprovar")
@@ -410,6 +492,36 @@ async def get_dashboard():
     }
 
 
+@app.get("/api/enviados")
+async def get_enviados():
+    """Lista todas as candidaturas com status 'enviada', ordenadas da mais recente."""
+    import sqlite3
+    db = BASE_DIR / "data" / "aplicadas.db"
+    if not db.exists():
+        return []
+    conn = sqlite3.connect(str(db))
+    rows = conn.execute(
+        "SELECT job_id, titulo, empresa, data, timestamp FROM candidaturas "
+        "WHERE status='enviada' ORDER BY timestamp DESC"
+    ).fetchall()
+    conn.close()
+    return [
+        {"job_id": r[0], "titulo": r[1], "empresa": r[2], "data": r[3], "timestamp": r[4]}
+        for r in rows
+    ]
+
+
+@app.get("/api/screenshot/{job_id}")
+async def get_screenshot(job_id: str):
+    """Serve o screenshot pos_envio_<job_id>.png da pasta logs/."""
+    if not job_id.isdigit():
+        raise HTTPException(400, "job_id inválido")
+    path = BASE_DIR / "logs" / f"pos_envio_{job_id}.png"
+    if not path.exists():
+        raise HTTPException(404, "Screenshot não encontrado")
+    return StreamingResponse(open(path, "rb"), media_type="image/png")
+
+
 @app.get("/api/redirecionados")
 async def get_redirecionados():
     path = BASE_DIR / "data" / "redirecionados.yaml"
@@ -471,4 +583,4 @@ if __name__ == "__main__":
             time.sleep(1.8)
             webbrowser.open("http://localhost:8000")
         threading.Thread(target=_open, daemon=True).start()
-    uvicorn.run("server:app", host="127.0.0.1", port=8000, log_level="warning")
+    uvicorn.run("server:app", host="0.0.0.0", port=8000, log_level="warning")

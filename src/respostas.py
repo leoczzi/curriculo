@@ -41,6 +41,13 @@ def _carregar():
     if PERFIL_PATH.exists():
         with open(PERFIL_PATH, encoding="utf-8") as f:
             _perfil = yaml.safe_load(f) or {}
+    # Pretensão salarial vem do perfil (aba Perfil) — injeta na chave canônica
+    # "salario" para que TODOS os handlers (Gupy/Greenhouse/Easy Apply) a usem
+    # via o caminho normal do resolver (Layer 1, O(1)). O perfil é a fonte da
+    # verdade: sobrescreve qualquer valor que esteja em respostas.yaml.
+    salario = str(_perfil.get("pretensao_salarial", "") or "").strip()
+    if salario:
+        _respostas["salario"] = salario
     # threshold de similaridade (config.yaml > matching > threshold)
     _threshold = matcher.DEFAULT_THRESHOLD
     if CONFIG_PATH.exists():
@@ -60,6 +67,30 @@ def _salvar_resposta(pergunta_normalizada: str, resposta: str) -> None:
     logger.info(f"Nova resposta salva: '{pergunta_normalizada}' -> '{resposta}'")
 
 
+def tem_resposta(pergunta: str) -> bool:
+    """Retorna True se já existe resposta salva para esta pergunta."""
+    if not _respostas:
+        _carregar()
+    canonical = matcher.canonicalizar(pergunta)
+    if canonical and canonical in _respostas:
+        return True
+    pergunta_norm = normalizar_texto(pergunta)
+    if pergunta_norm in _respostas:
+        return True
+    res = matcher.buscar_resposta(pergunta, _respostas,
+                                  threshold=_threshold or matcher.DEFAULT_THRESHOLD)
+    return res is not None
+
+
+def atualizar_resposta(pergunta: str, novo_valor: str) -> None:
+    """Corrige a resposta salva para uma pergunta (usa chave canônica)."""
+    if not _respostas:
+        _carregar()
+    chave = matcher.canonicalizar(pergunta) or normalizar_texto(pergunta)
+    if chave:
+        _salvar_resposta(chave, novo_valor)
+
+
 def resolver(pergunta: str, opcoes: list[str] | None = None, tipo: str = "texto") -> str | None:
     """
     Tenta resolver a resposta para uma pergunta de triagem.
@@ -72,6 +103,10 @@ def resolver(pergunta: str, opcoes: list[str] | None = None, tipo: str = "texto"
     """
     if not _respostas:
         _carregar()
+
+    # Campo marcado como opcional sem resposta salva → pula silenciosamente
+    _p_lower = pergunta.lower()
+    _e_opcional = "opcional" in _p_lower or "optional" in _p_lower
 
     # Layer 1: O(1) — chave canônica language-neutral (novo formato)
     canonical = matcher.canonicalizar(pergunta)
@@ -99,6 +134,11 @@ def resolver(pergunta: str, opcoes: list[str] | None = None, tipo: str = "texto"
             for ch, rp, tr, sc in res["rejeitados"]:
                 logger.info(f"    (descartado por tipo {tr}: '{ch}'={rp} score={sc})")
         return res["resposta"]
+
+    # Campo opcional sem resposta mapeada → pula silenciosamente sem perguntar
+    if _e_opcional:
+        logger.info(f"  Campo opcional sem resposta: '{pergunta[:60]}' — pulando.")
+        return None
 
     # Nada compatível — pergunta ao usuário e salva com chave canônica
     chave_salvar = canonical if canonical else pergunta_norm
@@ -139,10 +179,15 @@ def _perguntar_usuario(
             resp = read_web_response()
         finally:
             intervencao_finalizada()  # aba voltou a trabalhar
+        if resp.get("action") == "skip_field":
+            return None
         if resp.get("action") == "skip":
             raise PularVaga(marcar_como_candidatado=False)
         if resp.get("action") == "skip_applied":
             raise PularVaga(marcar_como_candidatado=True)
+        if resp.get("action") == "read_from_screen":
+            # Bot vai ler o valor diretamente do elemento na página
+            return "__READ_FROM_SCREEN__"
         resposta = resp.get("value", "").strip()
         if resposta:
             _salvar_resposta(pergunta_norm, resposta)

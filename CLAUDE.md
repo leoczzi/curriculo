@@ -57,12 +57,16 @@ server.py (FastAPI :8000)                src/main.py (Playwright bot)
 
 | Module | Responsibility |
 |--------|---------------|
-| `src/busca.py` | Multi-keyword job search with pagination; lazy-scroll to load cards; dedup by `job_id` and `empresa\|\|titulo` key |
-| `src/candidatura.py` | Modal navigation; field detection + filling; duplicate checks; auto-submit; post-submit finalization |
-| `src/respostas.py` | Answer resolution: exact match → fuzzy match (via `matcher`) → ask user → save |
-| `src/matcher.py` | Fuzzy Q&A engine: infers expected type (booleano/numerico/escolha/texto), scores candidates with bilingual synonyms, gates by type compatibility |
+| `src/busca.py` | Multi-keyword job search with pagination; lazy-scroll; dedup; `_buscar_com_ui()` types keyword in LinkedIn search box first page; `_processar_card_externo()` enqueues non-EA jobs |
+| `src/candidatura.py` | Modal navigation; field detection + filling; duplicate checks; auto-submit; post-submit finalization; log-normal delay typing with Bézier mouse curves |
+| `src/respostas.py` | Answer resolution: canonical → legacy → fuzzy → ask user; `tem_resposta()`; skips optional fields silently; `__READ_FROM_SCREEN__` token for on-screen fill |
+| `src/matcher.py` | Fuzzy Q&A engine; type gate; **time-unit guard** (ano ≠ mês never match regardless of score) |
+| `src/greenhouse.py` | Greenhouse handler (new React format + classic); react-select comboboxes via fiber; retry submit with field-error detection; verification code detection; Bézier mouse before submit |
+| `src/gupy.py` | Gupy multi-step handler; LinkedIn SSO login; `sem_linkedin_sso=True` for Executar Fila mode |
+| `src/fila.py` | Approval/execution queue; `adicionar_url_manual()` with format detection and DB check; domain filter in `listar()` |
 | `src/rastreamento.py` | SQLite (`data/aplicadas.db`): exact job_id + similarity-based repost detection with seniority guard |
-| `src/utils.py` | Logging, random delays, text normalization, `WEB_MODE` flag, web IPC helpers |
+| `src/utils.py` | WEB_MODE flag; web IPC; `_lognormal()` delays; `mover_mouse_humano()` Bézier curves; `send_screenshot()` (main-thread only, no thread worker); countdown `delay_start`/`delay_end` messages |
+| `src/browser.py` | Playwright context; anti-bot fingerprint init script (plugins, WebGL, CDP cleanup, permissions) |
 
 ## LinkedIn Selectors (verified June 2026)
 
@@ -100,13 +104,49 @@ When selectors break: run `python diagnostico4.py` to find the real element via 
 
 **Post-submit finalization** — after `btn_enviar.click()`, `_finalizar_pos_envio()` clicks the confirmation dialog ("Sim"/"Concluído"/"Done"), closes modals, and verifies the native "Candidatura enviada" marker. Screenshot saved as `logs/pos_envio_<job_id>.png`.
 
+## Three Execution Buttons (UI)
+
+| Button | CLI flag | What it does |
+|--------|----------|--------------|
+| **Executar Fila** | `--executar-fila --dominios gupy,greenhouse` | Processes approved queue items for selected domains; does NOT open LinkedIn; Gupy skips LinkedIn SSO (`sem_linkedin_sso=True`) |
+| **Executar Busca** | `--buscar-apenas` | Searches LinkedIn, extracts external links, enqueues — no applications |
+| **Executar Simp.** | `--apenas-simp` | Searches LinkedIn with `f_AL=true` and applies to Easy Apply jobs only; skips queue processing |
+
+Domain chip selector in UI persists via `localStorage` (also persists mode, max, paralelo).
+
+## Greenhouse Handler Notes
+
+- **New format**: `job-boards.greenhouse.io` uses react-select comboboxes — filled via React fiber (full option list) then scroll fallback
+- **Submit retry loop**: up to 4 attempts; after each failure detects `aria-invalid` fields, tries to fill them (3 retries each), asks user if fails
+- **On-screen fill**: user can click "Responder na tela" in intervention popup → fills Chrome manually → "Confirmar (ler da tela)" reads `.select__single-value` from DOM
+- **Verification code**: detects "código de verificação" / "confirmar que você é uma pessoa" patterns and asks user for the code
+- **No confirmation detected**: asks user "A candidatura foi enviada?" — if NO, item stays in queue
+
+## Queue (Fila)
+
+Two queues in `data/fila_aprovacao.yaml`:
+- **Fila de Aprovação** (`status: pendente`) — needs manual review
+- **Fila de Execução** (`status: aprovado`) — auto-processed by Executar Fila
+
+`POST /api/fila/adicionar-url` validates domain, checks DB for duplicates, routes to correct queue. Supported (Greenhouse, Gupy) → Execução; recognized but unsupported (Lever, Workday…) → Aprovação.
+
+## Anti-Bot Mitigations (browser.py + utils.py)
+
+- Init script masks: `navigator.webdriver`, plugins (3 real entries), mimeTypes, hardwareConcurrency=8, deviceMemory=8, WebGL renderer "Intel Iris", CDP strings, permissions API
+- `_lognormal(min, max)` — log-normal delay distribution (human-like, not uniform)
+- `mover_mouse_humano(page, x, y)` — quadratic Bézier mouse trajectory before clicks
+
+## Matcher: Time-Unit Guard
+
+Questions with "ano/anos/year" never match candidates with "mes/meses/month" and vice-versa, regardless of fuzzy score. Prevents "Ano da data de término" from matching "Junho" stored under a month key.
+
 ## Configuration Files
 
 - `config/config.yaml` — search filters, rate limits, delays, matching threshold, anti-duplicata toggle. Key sections: `busca`, `candidatura` (mode: `automatico` or `dry_run`), `comportamento`, `matching` (threshold: 80), `anti_duplicata`
-- `config/perfil.yaml` — user personal data (name, email, phone, city)
+- `config/perfil.yaml` — user personal data; includes `pretensao_salarial` (fills salary fields automatically across all ATS)
 - `config/respostas.yaml` — Q&A knowledge base; grows automatically as user answers new questions; re-serialized via `yaml.dump` on every new entry (not appended)
 
-The web UI at `http://localhost:8000` edits all three files via REST (`/api/config`, `/api/perfil`, `/api/respostas`).
+The web UI at `http://localhost:8000` edits all three files via REST (`/api/config`, `/api/perfil`, `/api/respostas`). Settings tab (Configurações dropdown) contains: Busca, Perfil, Respostas, Automação.
 
 ## Adding New Q&A Match Patterns
 
@@ -115,4 +155,4 @@ To extend `src/matcher.py`:
 - `PADROES_BOOLEANO` / `PADROES_NUMERICO` — add phrase patterns for type inference
 - `STOPWORDS` — add generic words that dilute the "core" comparison (e.g. "conhecimento", "nivel")
 
-After any change, run `python teste_matcher.py` to verify all 8 existing cases still pass.
+After any change, run `python teste_matcher.py` to verify all existing cases still pass.
